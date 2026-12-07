@@ -842,6 +842,23 @@ _ws_expect "base-ref: workspace member worktree prefers upstream" "$_TASK/both" 
 git -C "$_WS/both" remote set-head upstream master >/dev/null
 _ws_expect "base-ref: workspace member uses the upstream/HEAD symref" "$_WS/both" "upstream/master" 0 base-ref
 
+# ── pr-target ──────────────────────────────────────────────────────────────
+_PT="$_WS/pt-member"
+git init --quiet --initial-branch=feat/x "$_PT"
+_ws_expect "pr-target: workspace member with no upstream uses gh defaults" "$_PT" $'repo=\nhead=' 0 pr-target
+git -C "$_PT" remote add upstream https://github.com/org/pt.git
+_ws_expect "pr-target: upstream but no fork yet" "$_PT" $'repo=org/pt\nhead=' 0 pr-target
+git -C "$_PT" remote add origin git@github.com:dev/pt.git
+_ws_expect "pr-target: scp-style fork URL" "$_PT" $'repo=org/pt\nhead=dev:feat/x' 0 pr-target
+git -C "$_PT" remote set-url origin https://github.com/dev2/pt
+git -C "$_PT" remote set-url upstream ssh://git@github.com/org2/pt.git/
+_ws_expect "pr-target: https fork URL, ssh upstream URL" "$_PT" $'repo=org2/pt\nhead=dev2:feat/x' 0 pr-target
+_PT_SA="$_SA_RAW/pt-standalone"
+git init --quiet --initial-branch=feat/x "$_PT_SA"
+git -C "$_PT_SA" remote add upstream https://github.com/org/pt.git
+git -C "$_PT_SA" remote add origin https://github.com/dev/pt.git
+_ws_expect "pr-target: standalone repo uses gh defaults even with upstream" "$_PT_SA" $'repo=\nhead=' 0 pr-target
+
 # ── push-plan in a workspace counts against base-ref, not the fork ─────────
 # A workspace member usually has origin = the developer's fork, which lags
 # upstream, while the task branch starts from upstream. push-plan used to count

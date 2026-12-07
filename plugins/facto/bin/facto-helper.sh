@@ -55,6 +55,11 @@ set -euo pipefail
 #                                remote is "upstream" if it exists in a workspace and "origin"
 #                                otherwise (always "origin" in single-repo mode). No network call;
 #                                exit 1 when no remote ref resolves
+#   pr-target                  — print where the current repo's PR lives, as two lines:
+#                                repo=<owner>/<name> and head=<fork owner>:<branch>. In a workspace,
+#                                for a repo with an "upstream" remote, repo= is the upstream slug and
+#                                head= names the fork branch (empty when there is no origin yet).
+#                                Otherwise both are empty: gh's defaults are right. No network call
 #   pr-initial-state           — print "draft" or "open": the state facto:pr gives a newly created PR,
 #                                from .pr.initial_state in .facto/settings.json. Missing file, absent
 #                                key, malformed JSON, or an unknown value or non-object "pr" key
@@ -270,6 +275,34 @@ if [[ "$subcommand" == "base-ref" ]]; then
   done
   echo "ERROR: could not resolve a base ref: no $remote/HEAD, $remote/main or $remote/master" >&2
   exit 1
+fi
+
+# ──────────────────────────────────────────────────────────────────────────────
+# pr-target — the repo a PR is opened on and the head it is opened from. In a
+# workspace a PR goes from the developer's fork (origin) to the upstream repo,
+# so gh needs --repo and --head; a single-repo project uses gh's defaults.
+# ──────────────────────────────────────────────────────────────────────────────
+_slug_from_url() { # <remote url> → <owner>/<name>, for https, ssh and scp-style URLs
+  local u="${1%/}"
+  u="${u%.git}"
+  u="${u//:/\/}"
+  local name="${u##*/}"
+  u="${u%/*}"
+  printf '%s/%s\n' "${u##*/}" "$name"
+}
+
+if [[ "$subcommand" == "pr-target" ]]; then
+  repo="" head=""
+  if [[ -n "$WS_ROOT" ]] && up_url="$(git -C "$START_DIR" remote get-url upstream 2>/dev/null)"; then
+    repo="$(_slug_from_url "$up_url")"
+    if origin_url="$(git -C "$START_DIR" remote get-url origin 2>/dev/null)"; then
+      branch="$(git -C "$START_DIR" branch --show-current)"
+      fork="$(_slug_from_url "$origin_url")"
+      head="${fork%%/*}:${branch}"
+    fi
+  fi
+  printf 'repo=%s\nhead=%s\n' "$repo" "$head"
+  exit 0
 fi
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -651,5 +684,5 @@ fi
 # Unknown subcommand
 # ──────────────────────────────────────────────────────────────────────────────
 echo "ERROR: unknown subcommand '$subcommand'" >&2
-echo "Usage: facto-helper.sh [--root <path>] tracker.exists | tracker.field <path> | current-issue | task-slug | task-dir | push-plan | base-ref | pr-initial-state | workspace-root | task-root | task-repos | task-docs-committed" >&2
+echo "Usage: facto-helper.sh [--root <path>] tracker.exists | tracker.field <path> | current-issue | task-slug | task-dir | push-plan | base-ref | pr-target | pr-initial-state | workspace-root | task-root | task-repos | task-docs-committed" >&2
 exit 1
