@@ -20,6 +20,14 @@
 #   source task-start.sh --issue SIO-9 create app switcher
 #   source task-start.sh --branch carllelandtaylor/sio-9-create-app-switcher
 
+# --- Workspace mode ---
+# In a multi-repo workspace a task is a directory of worktrees, not one worktree;
+# that flow lives in its own file. The helper is resolved next to this script so
+# the check and the flow below always come from the same copy of Facto.
+if "$(dirname "${BASH_SOURCE[0]}")/facto-helper.sh" workspace-root >/dev/null 2>&1; then
+  source "$(dirname "${BASH_SOURCE[0]}")/workspace-task-start.sh" "$@"; return $?
+fi
+
 # --- Preflight checks (no side effects) ---
 
 if ! git rev-parse --is-inside-work-tree &>/dev/null; then
