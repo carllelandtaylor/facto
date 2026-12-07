@@ -660,6 +660,124 @@ else
   fail "push-plan detached HEAD — expected non-zero exit, got $_PP_STATUS"
 fi
 
+# ══════════════════════════════════════════════════════════════════════════════
+# Multi-repo workspace mode
+#
+# A workspace is a plain directory (not a git repo) marked by
+# .facto/workspace.json, holding sibling repos; a task is a directory under
+# <ws>/.facto/worktrees/<slug>/ with one git worktree per member repo.
+# ══════════════════════════════════════════════════════════════════════════════
+_WS_RAW="$(mktemp -d)"
+_WS="$(cd -P "$_WS_RAW" && pwd -P)"
+trap 'rm -rf "$_TMP" "$_WS_RAW"' EXIT
+mkdir -p "$_WS/.facto"
+echo '{"clone_url": "https://example.com/{repo}.git"}' > "$_WS/.facto/workspace.json"
+echo '{"pr": {"initial_state": "draft"}}' > "$_WS/.facto/settings.json"
+for _r in alpha beta; do
+  git init --quiet --initial-branch=main "$_WS/$_r"
+  git -C "$_WS/$_r" config user.email "test@example.com"
+  git -C "$_WS/$_r" config user.name "test"
+  echo "init" > "$_WS/$_r/README.md"
+  git -C "$_WS/$_r" add README.md
+  git -C "$_WS/$_r" commit --quiet -m "init"
+done
+_TASK="$_WS/.facto/worktrees/UNKNOWN-demo"
+mkdir -p "$_TASK/planning" "$_WS/.facto/worktrees/UNKNOWN-empty"
+git -C "$_WS/alpha" worktree add --quiet -b feat/UNKNOWN-demo "$_TASK/alpha"
+git -C "$_WS/beta" worktree add --quiet -b feat/UNKNOWN-demo "$_TASK/beta"
+echo '{"slug": "UNKNOWN-demo"}' > "$_TASK/task.json"
+
+# Run the helper from an arbitrary directory (stdout only; _WSRC is the exit code).
+_ws_run() {
+  local dir="$1"; shift
+  _WSOUT="$(cd "$dir" && "$_SCRIPT_UNDER_TEST" "$@" 2>/dev/null)"
+  _WSRC=$?
+}
+
+_ws_expect() {  # <label> <dir> <expected stdout> <expected rc> <subcommand...>
+  local label="$1" dir="$2" want="$3" wantrc="$4"; shift 4
+  _ws_run "$dir" "$@"
+  if [[ "$_WSOUT" == "$want" && "$_WSRC" -eq "$wantrc" ]]; then
+    pass "$label"
+  else
+    fail "$label — expected '$want' rc $wantrc, got '$_WSOUT' rc $_WSRC"
+  fi
+}
+
+_ws_expect "workspace-root: from the ws root"            "$_WS"            "$_WS" 0 workspace-root
+_ws_expect "workspace-root: from the task dir"           "$_TASK"          "$_WS" 0 workspace-root
+_ws_expect "workspace-root: from a member worktree"      "$_TASK/alpha"    "$_WS" 0 workspace-root
+_ws_expect "workspace-root: from a member main checkout" "$_WS/beta"       "$_WS" 0 workspace-root
+_ws_expect "workspace-root: standalone repo exits 1"     "$_TMP"           ""     1 workspace-root
+_ws_expect "workspace-root: honours --root"              "/"               "$_WS" 0 --root "$_TASK/beta" workspace-root
+
+_ws_expect "task-root: from the task dir"       "$_TASK"       "$_TASK" 0 task-root
+_ws_expect "task-root: from a member worktree"  "$_TASK/beta"  "$_TASK" 0 task-root
+_ws_expect "task-root: at the ws root exits 1"  "$_WS"         ""       1 task-root
+_ws_expect "task-root: standalone is the toplevel" "$_TMP"     "$(cd -P "$_TMP" && pwd -P)" 0 task-root
+
+_WS_PAIR="$_TASK/alpha"$'\n'"$_TASK/beta"
+_ws_expect "task-repos: from the task dir (planning/ not listed)" "$_TASK"      "$_WS_PAIR" 0 task-repos
+_ws_expect "task-repos: from inside a member worktree"            "$_TASK/beta" "$_WS_PAIR" 0 task-repos
+_ws_expect "task-repos: empty task prints nothing"  "$_WS/.facto/worktrees/UNKNOWN-empty" "" 0 task-repos
+_ws_expect "task-repos: standalone prints its toplevel" "$_TMP" "$(cd -P "$_TMP" && pwd -P)" 0 task-repos
+_ws_expect "task-repos: member main checkout prints that repo" "$_WS/alpha" "$_WS/alpha" 0 task-repos
+_ws_expect "task-repos: workspace root (no task, no repo) exits 1" "$_WS" "" 1 task-repos
+
+# A single-repo worktree made inside a member repo before the workspace existed
+# is not in workspace mode: every subcommand answers as single-repo there.
+_LEG="$_WS/alpha/.facto/worktrees/legacy"
+git -C "$_WS/alpha" worktree add --quiet -b legacy "$_LEG"
+_ws_expect "legacy worktree: workspace-root exits 1"      "$_LEG" "" 1 workspace-root
+_ws_expect "legacy worktree: task-root is its toplevel"   "$_LEG" "$_LEG" 0 task-root
+_ws_expect "legacy worktree: task-repos is its toplevel"  "$_LEG" "$_LEG" 0 task-repos
+_ws_expect "legacy worktree: task-dir is inside the repo" "$_LEG" "$_LEG/facto-tasks/UNKNOWN-legacy" 0 task-dir
+_ws_expect "legacy worktree: task-docs-committed is yes"  "$_LEG" "yes" 0 task-docs-committed
+git -C "$_WS/alpha" worktree remove --force "$_LEG"
+git -C "$_WS/alpha" branch -q -D legacy
+
+# A member main checkout that is a linked worktree of a clone kept outside the
+# workspace is still a member.
+_WS_OUTSIDE="$(cd -P "$(mktemp -d)" && pwd -P)"
+_OC="$_WS_OUTSIDE/outside-clone"
+git init --quiet --initial-branch=main "$_OC"
+git -C "$_OC" -c user.email=t@e -c user.name=t commit --quiet --allow-empty -m init
+git -C "$_OC" worktree add --quiet -b ws-member "$_WS/linked-member"
+_ws_expect "linked-worktree member main checkout: still in the workspace" "$_WS/linked-member" "$_WS" 0 workspace-root
+git -C "$_OC" worktree remove --force "$_WS/linked-member"
+rm -rf "$_WS_OUTSIDE"
+
+# A repo whose name starts with a dot is still a task member.
+git init --quiet --initial-branch=main "$_WS/.dotrepo"
+git -C "$_WS/.dotrepo" -c user.email=t@e -c user.name=t commit --quiet --allow-empty -m init
+git -C "$_WS/.dotrepo" worktree add --quiet -b feat/UNKNOWN-demo "$_TASK/.github"
+_ws_expect "task-repos: lists a dot-named repo" "$_TASK" "$(printf '%s\n' "$_TASK/.github" "$_TASK/alpha" "$_TASK/beta" | sort)" 0 task-repos
+git -C "$_WS/.dotrepo" worktree remove --force "$_TASK/.github"
+rm -rf "$_WS/.dotrepo"
+
+_ws_expect "task-slug: workspace root exits 1" "$_WS" "" 1 task-slug
+
+_ws_expect "task-slug: from the task dir"              "$_TASK"       "UNKNOWN-demo" 0 task-slug
+_ws_expect "task-slug: from a member worktree"         "$_TASK/alpha" "UNKNOWN-demo" 0 task-slug
+mkdir -p "$_WS/.facto/worktrees/bare"
+_ws_expect "task-slug: normalizes a bare task dir name" "$_WS/.facto/worktrees/bare" "UNKNOWN-bare" 0 task-slug
+_ws_expect "task-dir: from the task dir"        "$_TASK"       "$_TASK/planning" 0 task-dir
+_ws_expect "task-dir: from a member worktree"   "$_TASK/alpha" "$_TASK/planning" 0 task-dir
+_ws_expect "task-dir: explicit slug at the ws root" "$_WS" "$_WS/.facto/worktrees/UNKNOWN-foo/planning" 0 task-dir foo
+_ws_expect "task-docs-committed: workspace task is no" "$_TASK" "no" 0 task-docs-committed
+_ws_expect "task-docs-committed: member main checkout is no" "$_WS/alpha" "no" 0 task-docs-committed
+_ws_expect "task-docs-committed: standalone is yes"    "$_TMP"  "yes" 0 task-docs-committed
+_ws_expect "current-issue: workspace task exits 1" "$_TASK/alpha" "" 1 current-issue
+_ws_expect "pr-initial-state: reads the ws settings from a member worktree" "$_TASK/alpha" "draft" 0 pr-initial-state
+
+# A Facto-style single-repo worktree lives at <repo>/.facto/worktrees/<slug> too;
+# with no workspace.json above it, it must stay in single-repo mode.
+git -C "$_TMP" worktree add --quiet -b feat/UNKNOWN-lookalike "$_TMP/.facto/worktrees/UNKNOWN-lookalike"
+_ws_expect "single-repo worktree under .facto/worktrees is not a workspace" \
+  "$_TMP/.facto/worktrees/UNKNOWN-lookalike" "" 1 workspace-root
+_ws_expect "single-repo worktree keeps its own task-slug" \
+  "$_TMP/.facto/worktrees/UNKNOWN-lookalike" "UNKNOWN-lookalike" 0 task-slug
+
 # ── Tally ───────────────────────────────────────────────────────────────────
 echo ""
 if [[ "$_FAILS" -eq 0 ]]; then
