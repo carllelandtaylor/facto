@@ -4,6 +4,15 @@
 #
 # Usage: source task-list.sh
 
+# --- Workspace mode ---
+# In a multi-repo workspace tasks are directories of worktrees, listed by their
+# own flow. The helper is resolved next to this script, never from PATH.
+# (A single-repo worktree made inside a member repo before the workspace existed
+# is not in workspace mode: workspace-root fails there, so it keeps the flow below.)
+if "$(dirname "${BASH_SOURCE[0]}")/facto-helper.sh" workspace-root >/dev/null 2>&1; then
+  source "$(dirname "${BASH_SOURCE[0]}")/workspace-task-list.sh" "$@"; return $?
+fi
+
 # --- Preflight checks (no side effects) ---
 
 if ! git rev-parse --is-inside-work-tree &>/dev/null; then
