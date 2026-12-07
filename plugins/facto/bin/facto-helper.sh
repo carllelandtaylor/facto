@@ -50,6 +50,11 @@ set -euo pipefail
 #                                workspace repo outside any task; exit 1 at the workspace root
 #   task-docs-committed        — print "no" anywhere in a workspace (its planning docs are never
 #                                committed), "yes" otherwise
+#   base-ref                   — print the ref the current repo's branch compares against, e.g.
+#                                origin/main or upstream/master: <remote>/<default branch>, where the
+#                                remote is "upstream" if it exists in a workspace and "origin"
+#                                otherwise (always "origin" in single-repo mode). No network call;
+#                                exit 1 when no remote ref resolves
 #   pr-initial-state           — print "draft" or "open": the state facto:pr gives a newly created PR,
 #                                from .pr.initial_state in .facto/settings.json. Missing file, absent
 #                                key, malformed JSON, or an unknown value or non-object "pr" key
@@ -243,6 +248,31 @@ if [[ "$subcommand" == "task-docs-committed" ]]; then
 fi
 
 # ──────────────────────────────────────────────────────────────────────────────
+# base-ref — the ref a branch compares against, for the repo containing the
+# current directory (a member main checkout or worktree in a workspace). Reads
+# local remote-tracking refs only; no network call.
+# ──────────────────────────────────────────────────────────────────────────────
+if [[ "$subcommand" == "base-ref" ]]; then
+  remote="origin"
+  if [[ -n "$WS_ROOT" ]] && git -C "$START_DIR" remote get-url upstream >/dev/null 2>&1; then
+    remote="upstream"
+  fi
+  ref="$(git -C "$START_DIR" symbolic-ref --short "refs/remotes/$remote/HEAD" 2>/dev/null)" || ref=""
+  if [[ -n "$ref" ]] && git -C "$START_DIR" rev-parse --verify --quiet "$ref" >/dev/null 2>&1; then
+    printf '%s\n' "$ref"
+    exit 0
+  fi
+  for b in main master; do
+    if git -C "$START_DIR" rev-parse --verify --quiet "refs/remotes/$remote/$b" >/dev/null 2>&1; then
+      printf '%s\n' "$remote/$b"
+      exit 0
+    fi
+  done
+  echo "ERROR: could not resolve a base ref: no $remote/HEAD, $remote/main or $remote/master" >&2
+  exit 1
+fi
+
+# ──────────────────────────────────────────────────────────────────────────────
 # tracker.exists
 # ──────────────────────────────────────────────────────────────────────────────
 if [[ "$subcommand" == "tracker.exists" ]]; then
@@ -383,10 +413,19 @@ if [[ "$subcommand" == "push-plan" ]]; then
   if [[ -z "$remote_sha" ]]; then
     # ── No same-named remote branch: this branch has never been pushed. ───────
     remote_branch="absent"
-    main_branch="$(_resolve_main_branch)"
-    base="origin/${main_branch}"
-    if ! git rev-parse --verify --quiet "$base" >/dev/null 2>&1; then
-      base="$main_branch"
+    # In a workspace, origin is usually the developer's fork and the branch was
+    # started from upstream, so origin/<default> can be far behind the branch's
+    # real start point. Counting against it made a branch with no new commits
+    # look like it had every upstream commit the fork lacks still to push.
+    # Count against the same base-ref the branch was created from instead.
+    if [[ -n "$WS_ROOT" ]] && ws_base="$("$0" ${EXPLICIT_ROOT:+--root "$EXPLICIT_ROOT"} base-ref 2>/dev/null)"; then
+      base="$ws_base"
+    else
+      main_branch="$(_resolve_main_branch)"
+      base="origin/${main_branch}"
+      if ! git rev-parse --verify --quiet "$base" >/dev/null 2>&1; then
+        base="$main_branch"
+      fi
     fi
 
     if git rev-parse --verify --quiet "$base" >/dev/null 2>&1; then
@@ -612,5 +651,5 @@ fi
 # Unknown subcommand
 # ──────────────────────────────────────────────────────────────────────────────
 echo "ERROR: unknown subcommand '$subcommand'" >&2
-echo "Usage: facto-helper.sh [--root <path>] tracker.exists | tracker.field <path> | current-issue | task-slug | task-dir | push-plan | pr-initial-state | workspace-root | task-root | task-repos | task-docs-committed" >&2
+echo "Usage: facto-helper.sh [--root <path>] tracker.exists | tracker.field <path> | current-issue | task-slug | task-dir | push-plan | base-ref | pr-initial-state | workspace-root | task-root | task-repos | task-docs-committed" >&2
 exit 1

@@ -778,6 +778,105 @@ _ws_expect "single-repo worktree under .facto/worktrees is not a workspace" \
 _ws_expect "single-repo worktree keeps its own task-slug" \
   "$_TMP/.facto/worktrees/UNKNOWN-lookalike" "UNKNOWN-lookalike" 0 task-slug
 
+# ── base-ref ────────────────────────────────────────────────────────────────
+# Remote-tracking refs come from local bare repos plus `git fetch`; the remote
+# HEAD symref is removed where a case needs it unset.
+_mk_remote() {  # <bare dir> <default branch>
+  git init --quiet --bare --initial-branch="$2" "$1"
+  local seed; seed="$(mktemp -d -p "$_WS_RAW")"
+  git init --quiet --initial-branch="$2" "$seed"
+  git -C "$seed" config user.email "test@example.com"
+  git -C "$seed" config user.name "test"
+  echo x > "$seed/f"; git -C "$seed" add f; git -C "$seed" commit --quiet -m seed
+  git -C "$seed" push --quiet "$1" "$2"
+}
+_mk_member() {  # <dir> <remote name>=<bare dir>...
+  local d="$1"; shift
+  git init --quiet --initial-branch=main "$d"
+  git -C "$d" config user.email "test@example.com"
+  git -C "$d" config user.name "test"
+  echo i > "$d/README.md"; git -C "$d" add README.md; git -C "$d" commit --quiet -m init
+  local kv
+  for kv in "$@"; do
+    git -C "$d" remote add "${kv%%=*}" "${kv#*=}"
+    git -C "$d" fetch --quiet "${kv%%=*}"
+    git -C "$d" remote set-head "${kv%%=*}" -d >/dev/null 2>&1 || true
+  done
+}
+_RM_MAIN="$_WS_RAW/rm-main.git"; _RM_MASTER="$_WS_RAW/rm-master.git"
+_mk_remote "$_RM_MAIN" main
+_mk_remote "$_RM_MASTER" master
+
+_SA_RAW="$(mktemp -d)"
+trap 'rm -rf "$_TMP" "$_WS_RAW" "$_SA_RAW"' EXIT
+_BR_STANDALONE="$_SA_RAW/br-standalone"
+_mk_member "$_BR_STANDALONE" "origin=$_RM_MAIN"
+_ws_expect "base-ref: standalone repo uses origin/main (HEAD unset)" "$_BR_STANDALONE" "origin/main" 0 base-ref
+
+# With the symref set, it wins over the main/master fallbacks.
+git -C "$_BR_STANDALONE" remote set-head origin main >/dev/null
+_ws_expect "base-ref: standalone repo uses the origin/HEAD symref" "$_BR_STANDALONE" "origin/main" 0 base-ref
+
+_BR_BOTH="$_SA_RAW/br-both"
+_mk_member "$_BR_BOTH" "origin=$_RM_MAIN" "upstream=$_RM_MASTER"
+_ws_expect "base-ref: standalone repo with upstream still uses origin/main" "$_BR_BOTH" "origin/main" 0 base-ref
+
+_BR_NONE="$_SA_RAW/br-none"
+_mk_member "$_BR_NONE"
+_ws_expect "base-ref: no remotes exits 1" "$_BR_NONE" "" 1 base-ref
+
+_BR_ORPHAN="$_SA_RAW/br-orphan"
+_mk_member "$_BR_ORPHAN" "origin=$_RM_MAIN"
+git -C "$_BR_ORPHAN" update-ref -d refs/remotes/origin/main
+_ws_expect "base-ref: remote configured but no remote ref exits 1" "$_BR_ORPHAN" "" 1 base-ref
+
+# Workspace members.
+_mk_member "$_WS/up-only" "upstream=$_RM_MASTER"
+_ws_expect "base-ref: workspace member with only upstream (master)" "$_WS/up-only" "upstream/master" 0 base-ref
+_mk_member "$_WS/both" "origin=$_RM_MAIN" "upstream=$_RM_MASTER"
+_ws_expect "base-ref: workspace member with both remotes prefers upstream" "$_WS/both" "upstream/master" 0 base-ref
+_mk_member "$_WS/origin-only" "origin=$_RM_MAIN"
+_ws_expect "base-ref: workspace member with only origin uses origin" "$_WS/origin-only" "origin/main" 0 base-ref
+git -C "$_WS/both" worktree add --quiet -b feat/UNKNOWN-demo "$_TASK/both"
+_ws_expect "base-ref: workspace member worktree prefers upstream" "$_TASK/both" "upstream/master" 0 base-ref
+git -C "$_WS/both" remote set-head upstream master >/dev/null
+_ws_expect "base-ref: workspace member uses the upstream/HEAD symref" "$_WS/both" "upstream/master" 0 base-ref
+
+# ── push-plan in a workspace counts against base-ref, not the fork ─────────
+# A workspace member usually has origin = the developer's fork, which lags
+# upstream, while the task branch starts from upstream. push-plan used to count
+# unpushed commits against origin/<default>, so a task branch with no new
+# commits looked like it had every upstream commit the fork lacks still to
+# push, and task-end offered to push it.
+_PF_SEED="$_WS_RAW/pf-seed"; _PF_UP="$_WS_RAW/pf-up.git"; _PF_FORK="$_WS_RAW/pf-fork.git"
+git init --quiet --initial-branch=main "$_PF_SEED"
+git -C "$_PF_SEED" config user.email "test@example.com"; git -C "$_PF_SEED" config user.name "test"
+git init --quiet --bare --initial-branch=main "$_PF_UP"
+git init --quiet --bare --initial-branch=main "$_PF_FORK"
+echo 1 > "$_PF_SEED/f"; git -C "$_PF_SEED" add f; git -C "$_PF_SEED" commit --quiet -m c1
+git -C "$_PF_SEED" push --quiet "$_PF_FORK" main
+echo 2 > "$_PF_SEED/f"; git -C "$_PF_SEED" commit --quiet -am c2
+echo 3 > "$_PF_SEED/f"; git -C "$_PF_SEED" commit --quiet -am c3
+git -C "$_PF_SEED" push --quiet "$_PF_UP" main
+git clone --quiet --origin upstream "$_PF_UP" "$_WS/pf-member"
+git -C "$_WS/pf-member" config user.email "test@example.com"; git -C "$_WS/pf-member" config user.name "test"
+git -C "$_WS/pf-member" remote add origin "$_PF_FORK"
+git -C "$_WS/pf-member" fetch --quiet origin
+git -C "$_WS/pf-member" worktree add --quiet --no-track -b feat/UNKNOWN-demo "$_TASK/pf-member" upstream/main
+_pf_out="$(cd "$_TASK/pf-member" && "$_SCRIPT_UNDER_TEST" push-plan 2>/dev/null)"
+if grep -qx 'action=nothing-to-push' <<<"$_pf_out" && grep -qx 'base=upstream/main' <<<"$_pf_out"; then
+  pass "push-plan: workspace branch with no new commits is nothing-to-push though the fork lags upstream"
+else
+  fail "push-plan: workspace branch with no new commits — got: $(tr '\n' ' ' <<<"$_pf_out")"
+fi
+echo 4 > "$_TASK/pf-member/f"; git -C "$_TASK/pf-member" commit --quiet -am c4
+_pf_out="$(cd "$_TASK/pf-member" && "$_SCRIPT_UNDER_TEST" push-plan 2>/dev/null)"
+if grep -qx 'action=first-push' <<<"$_pf_out" && grep -qx 'ahead=1' <<<"$_pf_out"; then
+  pass "push-plan: workspace branch with one new commit is a first-push of 1 commit"
+else
+  fail "push-plan: workspace branch with one new commit — got: $(tr '\n' ' ' <<<"$_pf_out")"
+fi
+
 # ── Tally ───────────────────────────────────────────────────────────────────
 echo ""
 if [[ "$_FAILS" -eq 0 ]]; then
