@@ -31,6 +31,8 @@
 2. `type: short message` — [What this commit does and why]
 3. [...]
 
+**Merge order:** [Workspace tasks only: the order the per-repo PRs should merge, and why. Omit in a single-repo task.]
+
 ---
 
 ## Verification Coverage
