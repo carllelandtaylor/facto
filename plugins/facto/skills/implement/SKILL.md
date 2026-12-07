@@ -48,7 +48,7 @@ Set the `Before Starting` task to `in_progress`.
    - `CONTRIBUTING.md` if it exists
    - Any relevant technical documentation referenced by the plan
 
-3. **Confirm the starting state.** Run `git status` to verify the working tree is clean and you're on the right branch.
+3. **Confirm the starting state.** Run `facto-helper.sh task-repos` (it prints one repo in a single-repo project) and run `git status` in every repo it lists, to verify each working tree is clean and on the right branch.
 
 4. **Status fallback (optional).** If the repo has an active issue tracker, promote the issue to in-progress following `facto:ref-tracker`'s "How to promote an issue to in-progress". If the issue has already been started, do nothing — it must not be moved backwards. A failed status write **warns and continues** — the implementation is the deliverable, not the bookkeeping.
 
@@ -80,13 +80,15 @@ Before implementing step N, re-read step N's changes description and validation 
 
 #### b. Start
 
+A step runs in the repos named on its `Repo(s):` line: run its commands, validation and commit in those repos. A step with no `Repo(s):` line runs in the only repo of the task.
+
 Set the step's task to `in_progress`.
 
 #### c. Implement
 
 Re-evaluate this step's mode before implementing it, and switch from the Phase 1 choice if the build has changed — the step reads larger than planned, or the context is long enough that compaction is a risk.
 
-**Inline:** Make the code changes described in the step directly in this context, and nothing outside the step's scope. When they're done, run `/facto:commit-or-amend` via the Skill tool, passing it the step's commit message and context, and telling it that committing does not end the turn — when it is finished it returns to this point in this skill, which then carries on. When it's done, continue in your instructions here.
+**Inline:** Make the code changes described in the step directly in this context, and nothing outside the step's scope. When they're done, run `/facto:commit-or-amend` via the Skill tool, passing it the step's commit message, context and repos, and telling it that committing does not end the turn — when it is finished it returns to this point in this skill, which then carries on. When it's done, continue in your instructions here.
 
 **Subagent:** Launch a subagent (Agent tool, `model: "sonnet"`) to implement the step. Give the subagent:
 - The step's full description (goal, changes, implementation details)
@@ -96,7 +98,7 @@ Re-evaluate this step's mode before implementing it, and switch from the Phase 1
 
 The subagent should:
 - Make the code changes described in the step
-- Run `/facto:commit-or-amend` via the Skill tool to commit the changes, passing the step's commit message and context
+- Run `/facto:commit-or-amend` via the Skill tool to commit the changes, passing the step's commit message, context and repos
 - Not modify anything outside the step's scope
 
 #### d. Validate
@@ -157,7 +159,7 @@ Set the `Design Fidelity Verification` task to `completed`.
 Set the `Review Loop` task to `in_progress`.
 
 Launch a **subagent** (Agent tool, `model: "opus"`) and tell it to run `/facto:review-loop-code` via the Skill tool. Pass it:
-- The stack of commits (from the plan's base to HEAD)
+- The stack of commits (from the plan's base to HEAD; the base is per repo, from `(cd <repo> && facto-helper.sh base-ref)`)
 - The requirements/goals from the plan
 - The final validation steps
 - Any product requirements or design docs that were provided
@@ -185,7 +187,7 @@ Set the `Summary` task to `in_progress`.
 
 When everything is done, report to the developer:
 
-1. **PR URL** — link to the created (or updated) PR
+1. **PR URL** — link to the created (or updated) PR; in a workspace task, one link per repo's PR
 2. **Review cycles** — how many review loop iterations were needed, and a brief list of what was addressed
 3. **Verification outcomes** — Enumerate every verification step from the plan's Test Plan section and report explicit outcome for each: ran+passed / ran+failed / skipped / deferred-with-reason. Silent omission is not allowed — every plan verification step must appear in the summary with one of these four labels.
 4. **Design fidelity** — How verification ran (full comparison against a mock / sanity check with no mock / manual checklist if the UI wasn't launchable) and why. Per-screen result, and every infeasible divergence (screen, what couldn't be matched, why, closest approximation shipped) — never drop these silently. Link any manual checklist produced.
