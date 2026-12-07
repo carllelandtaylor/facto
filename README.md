@@ -199,6 +199,44 @@ What you put in your setup/teardown scripts will depend on your project, but cou
 * setting environment variables to establish unique port numbers for worktree servers to run on
 * making a dev database clone just for this worktree so migrations and data changes are isolated
 
+#### Multi-repo workspaces
+
+Some work spans several repos that are checked out side by side, such as an app and the libraries it depends on. A **workspace** is the directory that holds those sibling repos. It is marked by a `.facto/workspace.json` file at its root, whose only required field is `clone_url`: a template such as `"https://github.com/<org>/{repo}.git"`, where `{repo}` stands for a repo name. It is used to clone a repo that is not in the workspace yet. The workspace root can also have its own `.facto/settings.json` (for example for the `pr` setting above), and its own `.facto/worktree-setup.sh` and `.facto/worktree-teardown.sh` hooks. Run `/facto:setup-facto` in the workspace directory and choose the multi-repo setup to create these; this section only describes how the commands behave once a workspace exists. A single-repo project is unaffected: nothing changes there unless a `.facto/workspace.json` exists in the current directory or one of its parents.
+
+In a workspace, a task is a directory with one git worktree per repo the task touches, all on the same branch name:
+
+```
+<workspace>/.facto/worktrees/<slug>/
+├── task.json          { "slug", "branch", "index", "started_at" }
+├── planning/          planning docs; not committed
+├── <repo-a>/          git worktree of <workspace>/<repo-a>
+└── <repo-b>/          git worktree of <workspace>/<repo-b>
+```
+
+Start Claude Code in the task directory. The repos in a task are the worktrees directly inside it, so a worktree added by hand also counts. `index` is the lowest non-negative integer not used by another task in the workspace; hooks can use it to choose ports.
+
+The `task-*` commands behave as follows in a workspace:
+
+- `task-start <description>` or `task-start --branch <branch-name>` creates the task directory and its `task.json`, then runs the setup hook. Add `--repo <name>` (repeatable) to add repos right away. If you run it from inside a member repo, that repo is added automatically. A new repo is cloned into the workspace with only an `upstream` remote, and its worktree branches from `upstream/<default branch>` (or `origin/<default branch>` when there is no `upstream`). `--issue` is rejected, because workspace tasks have no tracker yet: Facto does not read or update an issue for them.
+- `task-add-repo.sh <repo-name>` adds a repo to the current task, cloning it first if needed, and runs the setup hook again. Run it from the task directory or any repo in it. Repos are normally added during the task, as planning shows which ones are involved, so agents call this script themselves (`/facto:setup-facto` tells them so in the workspace `CLAUDE.md`).
+- `task-list` lists every task in the workspace with its path, branch, and repos.
+- `task-end` checks every repo in the task for uncommitted changes and for unpushed commits, and removes nothing until all of them are resolved. It offers to commit or discard uncommitted changes, but has no stash option. It then runs the teardown hook, removes every worktree, deletes each repo's branch if it has merged, and deletes the task directory. That includes `planning/`, so planning docs do not survive the task.
+
+`/facto:pr` opens one PR per repo that has changes, each linking the others.
+
+##### Workspace hooks
+
+In a workspace task only the workspace's `.facto/worktree-setup.sh` and `.facto/worktree-teardown.sh` run; a member repo's own hooks do not, although a workspace hook can call one. Each hook is run as `bash <hook> <task-directory>` with these environment variables:
+
+- `FACTO_TASK_DIR` — the task directory (also `$1`).
+- `FACTO_TASK_SLUG` — the task directory's name.
+- `FACTO_TASK_INDEX` — the task's index.
+- `FACTO_TASK_EVENT` — `start` or `add-repo` for the setup hook, `end` for the teardown hook.
+- `FACTO_TASK_REPO` — the repo just added; set only when the event is `add-repo`.
+- `FACTO_TASK_REPOS` — the names of the repos in the task, one per line. It is empty on `start`, because no repos have been added yet.
+
+The setup hook runs once on `start` (before any repo is added), then once for each repo added. The teardown hook runs once on `end`, before any worktree is removed.
+
 ### 5-2 - Task execution: `/facto:*` skills
 Once you're in an isolated worktree, or if you're only working on a single task per repo, use the `/facto:*` skills to do the work.
 

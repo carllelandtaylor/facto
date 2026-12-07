@@ -1,6 +1,6 @@
 ---
 name: setup-facto
-description: "Set up the Facto mechanics. Adds the task-* worktree commands to your shell PATH (once per machine), then optionally wires the current repo to a GitHub Issues + Project tracker by writing .facto/settings.json, sets whether /facto:pr opens new PRs as drafts, and drops worktree setup/teardown hook stubs. Run it once after installing the facto plugin, and again in each new project you want tracker integration for. Invoke with /facto:setup-facto. Procedure skill (follow the phases in order)."
+description: "Set up the Facto mechanics. Adds the task-* worktree commands to your shell PATH (once per machine), then, for a single repo, optionally wires it to a GitHub Issues or Linear tracker by writing .facto/settings.json, sets whether /facto:pr opens new PRs as drafts, and drops worktree setup/teardown hook stubs. For a multi-repo workspace (a directory of sibling repos where one task can span several of them), it writes .facto/workspace.json, adds the workspace instructions to the workspace CLAUDE.md, and drops workspace hook stubs. Run it once after installing the facto plugin, and again in each new project or workspace you want to set up. Invoke with /facto:setup-facto. Procedure skill (follow the phases in order)."
 disable-model-invocation: true
 color: yellow
 ---
@@ -13,8 +13,27 @@ Wire up the Facto mechanics so a user goes from "plugin installed" to "ready to 
 
 - **Machine-global (once):** put the `task-start` / `task-list` / `task-end` worktree commands on the user's shell PATH (Phases 1–2).
 - **Per-project (per repo, optional):** wire the current repo to a GitHub Issues + Project tracker, set whether `/facto:pr` creates new PRs as drafts, and drop worktree hook stubs (Phases 3–4).
+- **Per-workspace (multi-repo, optional):** configure the current directory as a workspace of sibling repos (Phase W, in place of Phases 3–4).
+
+Phase 0 asks which of the two per-project setups applies.
 
 The machine-global phases are idempotent — re-running this skill in a new project skips them and just does the per-project setup.
+
+## Phase 0: Single-repo or multi-repo?
+
+Detect two facts, to show as a hint:
+
+```bash
+if git rev-parse --show-toplevel >/dev/null 2>&1; then echo "Current directory is inside a git repo."; else echo "Current directory is not a git repo."; fi
+n=0; for d in */; do [[ -e "${d}.git" ]] && n=$((n+1)); done; echo "Immediate subdirectories that are git repos: $n"
+```
+
+Then ask in plain text, and wait for the answer. Always ask; never decide from the detected facts alone:
+
+> "Is this a single-repo project, or a multi-repo workspace (a directory of sibling repos where one task can span several of them)? (Detected: <the two facts above>.)"
+
+- **Single-repo:** run Phases 1–5.
+- **Multi-repo workspace:** run Phases 1–2, then Phase W, then Phase 5.
 
 ## Phase 1: Resolve this facto checkout
 
@@ -58,7 +77,7 @@ fi
 
 When updating an existing block, edit only the affected line(s) — never rewrite the profile wholesale.
 
-## Phase 3: Wire this repo to a tracker (per-project, optional)
+## Phase 3: Wire this repo to a tracker (single-repo only, optional)
 
 Ask the user which tracker the **current repo** should use. The pipeline skills (`facto:plan-implementation`, `facto:implement`, `facto:pr`) and the `task-start --issue` / `--branch` flags read tracker config from `.facto/settings.json` in the repo root; without it those behaviors silently degrade to no-op.
 
@@ -194,7 +213,7 @@ jq 'if (.pr|type) != "object" then .pr = {} else . end | .pr.initial_state = "dr
 
 A `settings.json` with no `tracker` key is valid; `facto-helper.sh tracker.exists` still reports no tracker.
 
-## Phase 4: Worktree hook stubs (per-project, optional)
+## Phase 4: Worktree hook stubs (single-repo only, optional)
 
 Ask whether this repo needs per-task setup/teardown (install deps, copy `.env`, run migrations, start/stop services, free ports). If yes, create stub hooks in the repo's `.facto/` dir (don't overwrite existing ones):
 
@@ -202,6 +221,114 @@ Ask whether this repo needs per-task setup/teardown (install deps, copy `.env`, 
 - `.facto/worktree-teardown.sh` — runs before `task-end` removes it.
 
 Each receives the worktree path as `$1`. Seed them as executable no-op templates with commented examples, and tell the user to fill them in.
+
+## Phase W: Set up a multi-repo workspace (workspace only; in place of Phases 3–4)
+
+Run this in the workspace directory, the directory that holds the sibling repos. Call it `<ws>`. Workspace tasks have no tracker yet, so do not ask the tracker question.
+
+### W1. Clone URL template
+
+`task-add-repo.sh` clones a missing repo from a `clone_url` template in `<ws>/.facto/workspace.json`, where `{repo}` stands for the repo name. Suggest a template from an existing member repo: take its `upstream` remote URL (or `origin` if there is no `upstream`) and convert it to the form `https://github.com/<org>/{repo}.git`:
+
+```bash
+for d in */; do
+  [[ -e "${d}.git" ]] || continue
+  url="$(git -C "$d" remote get-url upstream 2>/dev/null || git -C "$d" remote get-url origin 2>/dev/null)" || continue
+  echo "$url" | sed -E 's#^(git@github\.com:|ssh://git@github\.com/|https://github\.com/)([^/]+)/.*$#https://github.com/\2/{repo}.git#'
+  break
+done
+```
+
+Show the suggestion (if any) and ask the user to confirm or edit it; a non-GitHub host works with any template that contains `{repo}`. Then merge it into `workspace.json`, keeping every other key:
+
+```bash
+CLONE_URL='https://github.com/<org>/{repo}.git'   # the confirmed template
+WS_JSON=".facto/workspace.json"
+mkdir -p .facto
+[[ -f "$WS_JSON" ]] || echo '{}' > "$WS_JSON"
+jq --arg u "$CLONE_URL" '.clone_url = $u' "$WS_JSON" > "$WS_JSON.tmp" && mv "$WS_JSON.tmp" "$WS_JSON"
+```
+
+### W2. Initial state for new PRs
+
+Ask the Phase 3c question ("Should PRs that `/facto:pr` creates start as drafts or as open PRs? Default: open."). Follow Phase 3c's open and draft instructions, writing to `<ws>/.facto/settings.json`. Compute `SETTINGS` as `"$PWD/.facto/settings.json"` instead of using `git rev-parse`, since the workspace directory is not itself a git repo.
+
+### W3. Workspace CLAUDE.md
+
+Claude Code loads `CLAUDE.md` from every parent directory, so a section in `<ws>/CLAUDE.md` reaches every task session below it. Append the section below unless the sentinel `<!-- facto:workspace -->` is already in the file, so re-runs do not duplicate it:
+
+```bash
+if grep -qsF '<!-- facto:workspace -->' CLAUDE.md; then
+  echo "Facto workspace section already present in CLAUDE.md"
+else
+  cat >> CLAUDE.md <<'EOF'
+
+<!-- facto:workspace -->
+## Facto workspace
+
+- Each directory under `.facto/worktrees/` is an isolated workspace task. Work only inside the task directory you were started in.
+- To add a repo to the current task, run `task-add-repo.sh <repo>` from the task directory. It clones the repo into the workspace if needed and creates the task's worktree of it.
+- Never run `git clone` or `git worktree add` directly to bring a repo into a task.
+- Never push to a repo, or fork one, outside `/facto:pr`.
+- Planning docs live in the task directory's `planning/` and are deleted when the task ends.
+EOF
+  echo "Added Facto workspace section to CLAUDE.md"
+fi
+```
+
+### W4. Hook stubs
+
+Ask whether the workspace needs per-task setup/teardown (install deps, start or stop services, allocate ports). If yes, create these stubs in `<ws>/.facto/`, skipping any that already exist:
+
+- `worktree-setup.sh` runs once when a task starts (`start`), then once for each repo added (`add-repo`).
+- `worktree-teardown.sh` runs once when the task ends (`end`), before any worktree is removed.
+
+Only the workspace hooks run in a workspace task; a repo's own hooks do not. A hook may call a repo's hook if wanted.
+
+```bash
+mkdir -p .facto
+for hook in worktree-setup worktree-teardown; do
+  f=".facto/$hook.sh"
+  if [[ -e "$f" ]]; then echo "$f already exists; left unchanged"; continue; fi
+  cat > "$f" <<'EOF'
+#!/usr/bin/env bash
+# Workspace task hook. Facto runs this with the task directory as $1 and these
+# environment variables:
+#   FACTO_TASK_DIR    absolute path of the task directory (same as $1)
+#   FACTO_TASK_SLUG   the task's slug
+#   FACTO_TASK_INDEX  the lowest non-negative integer not used by another task
+#                     in this workspace; use it to avoid port clashes
+#   FACTO_TASK_EVENT  start | add-repo | end
+#                     (setup runs on start and add-repo; teardown runs on end)
+#   FACTO_TASK_REPO   the repo just added (add-repo only)
+#   FACTO_TASK_REPOS  newline-separated names of the repos in the task
+#                     (empty on start)
+# A non-zero exit is reported to the user.
+set -euo pipefail
+
+task_dir="$1"
+
+# Example: derive per-task ports from the task index.
+# PORT=$((8080 + FACTO_TASK_INDEX * 10))
+
+case "$FACTO_TASK_EVENT" in
+  start)
+    : # runs once when the task is created
+    ;;
+  add-repo)
+    : # runs after each repo is added; the repo is "$FACTO_TASK_REPO"
+    ;;
+  end)
+    : # runs once when the task ends, before worktrees are removed
+    ;;
+esac
+EOF
+  chmod +x "$f"
+  echo "Created $f"
+done
+```
+
+Tell the user to fill in the `case` branches.
 
 ## Phase 5: Activate and verify
 
@@ -211,3 +338,9 @@ PATH/alias changes only take effect in new shells. Report to the user:
 - Which tracker was configured, if any, and what was written to `.facto/settings.json`. Verify it parses with `facto-helper.sh tracker.field type`, which should print the configured type. Then check a tracker-specific field: `tracker.field repo` prints the repo slug on GitHub Issues; `tracker.field team` prints the team name on Linear. For Linear, also restate that the MCP server must be authenticated and that `/facto:observe` is unavailable.
 - If Phase 3c wrote the PR initial state, verify it with `facto-helper.sh pr-initial-state`, which should print `draft`.
 - Which worktree hook stubs were created, if any.
+
+For a workspace, replace the tracker, `settings.json` and hook-stub checks above with these:
+
+- Run `facto-helper.sh workspace-root` in the workspace directory. It should print that directory's absolute path.
+- Report the files written: `.facto/workspace.json` (and its `clone_url`), `.facto/settings.json` if the draft answer wrote it, the `CLAUDE.md` section (or that it was already present), and any hook stubs created.
+- State that workspace tasks have no tracker yet.

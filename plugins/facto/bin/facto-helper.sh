@@ -18,6 +18,7 @@ set -euo pipefail
 #
 # Options:
 #   --root <path>              — use <path> as the repo root instead of git rev-parse --show-toplevel
+#                                (also the start point for workspace detection instead of the cwd)
 #
 # Subcommands:
 #   tracker.exists             — exit 0 if .facto/settings.json exists and has .tracker; exit 1 otherwise (silent)
@@ -36,6 +37,29 @@ set -euo pipefail
 #                                command. Keyed on whether origin/<branch> exists — NOT on @{u}, which
 #                                on a task-start.sh branch points at origin/<main>. Read-only, but
 #                                unlike every other subcommand it makes one network call (git ls-remote).
+#   workspace-root             — print the multi-repo workspace root (the nearest ancestor holding
+#                                .facto/workspace.json); exit 1 when not in a workspace. A linked
+#                                worktree of a member repo outside any workspace task is a single-repo
+#                                task, so there this and every other subcommand answer as single-repo
+#   task-root                  — print the task root: the workspace task directory in a workspace
+#                                task, the git toplevel in single-repo mode; exit 1 in a workspace
+#                                outside any task
+#   task-repos                 — print the absolute path of each repo in the task, one per line: every
+#                                git worktree directly inside the task directory (sorted) in a
+#                                workspace task, the current toplevel in single-repo mode or in a
+#                                workspace repo outside any task; exit 1 at the workspace root
+#   task-docs-committed        — print "no" anywhere in a workspace (its planning docs are never
+#                                committed), "yes" otherwise
+#   base-ref                   — print the ref the current repo's branch compares against, e.g.
+#                                origin/main or upstream/master: <remote>/<default branch>, where the
+#                                remote is "upstream" if it exists in a workspace and "origin"
+#                                otherwise (always "origin" in single-repo mode). No network call;
+#                                exit 1 when no remote ref resolves
+#   pr-target                  — print where the current repo's PR lives, as two lines:
+#                                repo=<owner>/<name> and head=<fork owner>:<branch>. In a workspace,
+#                                for a repo with an "upstream" remote, repo= is the upstream slug and
+#                                head= names the fork branch (empty when there is no origin yet).
+#                                Otherwise both are empty: gh's defaults are right. No network call
 #   pr-initial-state           — print "draft" or "open": the state facto:pr gives a newly created PR,
 #                                from .pr.initial_state in .facto/settings.json. Missing file, absent
 #                                key, malformed JSON, or an unknown value or non-object "pr" key
@@ -52,9 +76,6 @@ while [[ "${1:-}" == "--root" ]]; do
   shift 2
 done
 
-# Resolve host repo root (works from any cwd)
-HOST_ROOT="${EXPLICIT_ROOT:-$(git rev-parse --show-toplevel)}"
-
 # Validate explicit root if provided
 if [[ -n "$EXPLICIT_ROOT" ]]; then
   if [[ ! -d "$EXPLICIT_ROOT" ]]; then
@@ -63,7 +84,82 @@ if [[ -n "$EXPLICIT_ROOT" ]]; then
   fi
 fi
 
-CONFIG="$HOST_ROOT/.facto/settings.json"
+subcommand="${1:-}"
+
+# ── Multi-repo workspace detection ───────────────────────────────────────────
+# A workspace is a plain directory of sibling repos marked by
+# .facto/workspace.json; a workspace task is <ws>/.facto/worktrees/<slug>/ holding
+# one git worktree per member repo. Detection keys on the marker file alone, never
+# on the .facto/worktrees path shape, because Facto's own single-repo worktrees
+# live at <repo>/.facto/worktrees/<slug> too. Neither a workspace root nor a task
+# directory is a git repo, so this walk must not touch git.
+if [[ -n "$EXPLICIT_ROOT" ]]; then
+  START_DIR="$(cd -P "$EXPLICIT_ROOT" && pwd -P)"
+else
+  START_DIR="$(pwd -P)"
+fi
+
+_find_workspace_root() {
+  local d="$1"
+  while :; do
+    if [[ -f "$d/.facto/workspace.json" ]]; then
+      printf '%s\n' "$d"
+      return 0
+    fi
+    [[ "$d" == "/" ]] && return 1
+    d="$(dirname "$d")"
+  done
+}
+
+WS_ROOT="$(_find_workspace_root "$START_DIR")" || WS_ROOT=""
+
+# Print the task directory when START_DIR is at or below <ws>/.facto/worktrees/<slug>.
+_workspace_task_dir() {
+  [[ -n "$WS_ROOT" ]] || return 1
+  local prefix="$WS_ROOT/.facto/worktrees/"
+  [[ "$START_DIR" == "$prefix"* ]] || return 1
+  local rest="${START_DIR#"$prefix"}"
+  local slug="${rest%%/*}"
+  [[ -n "$slug" ]] || return 1
+  printf '%s\n' "$prefix$slug"
+}
+
+TASK_DIR_WS="$(_workspace_task_dir)" || TASK_DIR_WS=""
+
+# A linked worktree of a member repo outside any workspace task is a single-repo
+# task made before the workspace existed (<repo>/.facto/worktrees/<slug>). It is
+# not part of the workspace: every subcommand, workspace-root included, answers
+# for it as in single-repo mode, so task-start/end/list and the skills all keep
+# treating it as the single-repo task it is.
+if [[ -n "$WS_ROOT" && -z "$TASK_DIR_WS" ]]; then
+  _gd="$(git -C "$START_DIR" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || _gd=""
+  _gcd="$(git -C "$START_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || _gcd=""
+  # A member's main checkout that is itself a linked worktree of a clone kept
+  # elsewhere sits directly in the workspace root, and stays a member.
+  _gtop="$(git -C "$START_DIR" rev-parse --show-toplevel 2>/dev/null)" || _gtop=""
+  if [[ -n "$_gd" && -n "$_gcd" && "$_gd" != "$_gcd" && "$(dirname "$_gtop")" != "$WS_ROOT" ]]; then
+    WS_ROOT=""
+  fi
+fi
+
+# Resolve the host repo root lazily: a workspace root and a task directory are not
+# git repos, so resolving it up front would fail every subcommand there.
+_resolve_host_root() {
+  if [[ -z "${HOST_ROOT:-}" ]]; then
+    HOST_ROOT="${EXPLICIT_ROOT:-$(git rev-parse --show-toplevel)}"
+  fi
+}
+
+if [[ -n "$WS_ROOT" ]]; then
+  # Settings live at the workspace root; the file is optional there.
+  CONFIG="$WS_ROOT/.facto/settings.json"
+elif [[ "$subcommand" == "workspace-root" ]]; then
+  # Answers "not in a workspace" even outside any git repo.
+  exit 1
+else
+  _resolve_host_root
+  CONFIG="$HOST_ROOT/.facto/settings.json"
+fi
 
 # Resolve the per-task planning-doc base dir. Default "facto-tasks" (relative to the
 # repo root); override via the top-level .tasks_dir in .facto/settings.json. An absolute
@@ -96,7 +192,118 @@ _normalize_slug() {
   printf '%s\n' "$s"
 }
 
-subcommand="${1:-}"
+# ──────────────────────────────────────────────────────────────────────────────
+# workspace-root / task-root / task-repos / task-docs-committed — mode queries.
+# These are the one place the standalone-vs-workspace distinction is answered;
+# skills and scripts ask here instead of detecting the mode themselves.
+# ──────────────────────────────────────────────────────────────────────────────
+if [[ "$subcommand" == "workspace-root" ]]; then
+  [[ -n "$WS_ROOT" ]] || exit 1
+  printf '%s\n' "$WS_ROOT"
+  exit 0
+fi
+
+if [[ "$subcommand" == "task-root" ]]; then
+  if [[ -n "$TASK_DIR_WS" ]]; then
+    printf '%s\n' "$TASK_DIR_WS"
+    exit 0
+  fi
+  # In a workspace but outside any task there is no task root.
+  [[ -n "$WS_ROOT" ]] && exit 1
+  printf '%s\n' "$HOST_ROOT"
+  exit 0
+fi
+
+if [[ "$subcommand" == "task-repos" ]]; then
+  if [[ -n "$TASK_DIR_WS" ]]; then
+    # Membership is "is a git worktree", not a list kept in task.json, so a
+    # worktree an agent adds by hand still counts. Requiring the toplevel to
+    # equal the directory excludes plain subdirs like planning/ even if the task
+    # directory ever ends up inside some enclosing repo.
+    # dotglob: a repo name may start with a dot (.github); nullglob: an empty
+    # task prints nothing.
+    shopt -s dotglob nullglob
+    for d in "$TASK_DIR_WS"/*/; do
+      d="${d%/}"
+      [[ -d "$d" ]] || continue
+      top="$(git -C "$d" rev-parse --show-toplevel 2>/dev/null)" || continue
+      [[ "$top" == "$(cd -P "$d" && pwd -P)" ]] && printf '%s\n' "$d"
+    done | sort
+    exit 0
+  fi
+  if [[ -n "$WS_ROOT" ]]; then
+    # In a workspace but outside any task (a member's main checkout, or a
+    # single-repo worktree made inside one): the task is the repo itself, so
+    # skills that loop over task-repos still act on it. Nowhere at all outside
+    # a repo (the workspace root).
+    git -C "$START_DIR" rev-parse --show-toplevel 2>/dev/null || exit 1
+    exit 0
+  fi
+  printf '%s\n' "$HOST_ROOT"
+  exit 0
+fi
+
+if [[ "$subcommand" == "task-docs-committed" ]]; then
+  # Workspace planning docs live in the untracked task directory; committing
+  # them to a member repo would put them in the upstream PR. Outside a task
+  # (a member's main checkout) task-dir points outside any repo, so the answer
+  # is "no" anywhere in a workspace.
+  if [[ -n "$WS_ROOT" ]]; then echo "no"; else echo "yes"; fi
+  exit 0
+fi
+
+# ──────────────────────────────────────────────────────────────────────────────
+# base-ref — the ref a branch compares against, for the repo containing the
+# current directory (a member main checkout or worktree in a workspace). Reads
+# local remote-tracking refs only; no network call.
+# ──────────────────────────────────────────────────────────────────────────────
+if [[ "$subcommand" == "base-ref" ]]; then
+  remote="origin"
+  if [[ -n "$WS_ROOT" ]] && git -C "$START_DIR" remote get-url upstream >/dev/null 2>&1; then
+    remote="upstream"
+  fi
+  ref="$(git -C "$START_DIR" symbolic-ref --short "refs/remotes/$remote/HEAD" 2>/dev/null)" || ref=""
+  if [[ -n "$ref" ]] && git -C "$START_DIR" rev-parse --verify --quiet "$ref" >/dev/null 2>&1; then
+    printf '%s\n' "$ref"
+    exit 0
+  fi
+  for b in main master; do
+    if git -C "$START_DIR" rev-parse --verify --quiet "refs/remotes/$remote/$b" >/dev/null 2>&1; then
+      printf '%s\n' "$remote/$b"
+      exit 0
+    fi
+  done
+  echo "ERROR: could not resolve a base ref: no $remote/HEAD, $remote/main or $remote/master" >&2
+  exit 1
+fi
+
+# ──────────────────────────────────────────────────────────────────────────────
+# pr-target — the repo a PR is opened on and the head it is opened from. In a
+# workspace a PR goes from the developer's fork (origin) to the upstream repo,
+# so gh needs --repo and --head; a single-repo project uses gh's defaults.
+# ──────────────────────────────────────────────────────────────────────────────
+_slug_from_url() { # <remote url> → <owner>/<name>, for https, ssh and scp-style URLs
+  local u="${1%/}"
+  u="${u%.git}"
+  u="${u//:/\/}"
+  local name="${u##*/}"
+  u="${u%/*}"
+  printf '%s/%s\n' "${u##*/}" "$name"
+}
+
+if [[ "$subcommand" == "pr-target" ]]; then
+  repo="" head=""
+  if [[ -n "$WS_ROOT" ]] && up_url="$(git -C "$START_DIR" remote get-url upstream 2>/dev/null)"; then
+    repo="$(_slug_from_url "$up_url")"
+    if origin_url="$(git -C "$START_DIR" remote get-url origin 2>/dev/null)"; then
+      branch="$(git -C "$START_DIR" branch --show-current)"
+      fork="$(_slug_from_url "$origin_url")"
+      head="${fork%%/*}:${branch}"
+    fi
+  fi
+  printf 'repo=%s\nhead=%s\n' "$repo" "$head"
+  exit 0
+fi
 
 # ──────────────────────────────────────────────────────────────────────────────
 # tracker.exists
@@ -114,6 +321,17 @@ fi
 # facto-tasks, or .tasks_dir from settings.json when present — see _tasks_base).
 # ──────────────────────────────────────────────────────────────────────────────
 if [[ "$subcommand" == "task-slug" ]]; then
+  # In a workspace task the slug is the task directory's name — also from inside
+  # a member worktree, whose own basename is the repo name, not the slug.
+  if [[ -n "$TASK_DIR_WS" ]]; then
+    _normalize_slug "$(basename "$TASK_DIR_WS")"
+    exit 0
+  fi
+  # At a workspace root (not a repo) there is no task and no slug.
+  if [[ -n "$WS_ROOT" ]] && ! git -C "$START_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    exit 1
+  fi
+  _resolve_host_root
   # Derive a base slug from the worktree/branch, then normalize it (see below).
   base=""
   # Inside a worktree, the directory basename is the canonical slug — it matches
@@ -142,6 +360,17 @@ if [[ "$subcommand" == "task-dir" ]]; then
   # (used by callers that have to ask the developer when no slug is derivable).
   # It's normalized the same way, so callers never construct the path themselves.
   explicit_slug="${2:-}"
+  if [[ -n "$WS_ROOT" ]]; then
+    # Workspace planning docs sit in the task directory itself, not under tasks_dir.
+    if [[ -n "$explicit_slug" ]]; then
+      slug="$(_normalize_slug "$explicit_slug")"
+      echo "$WS_ROOT/.facto/worktrees/$slug/planning"
+      exit 0
+    fi
+    [[ -n "$TASK_DIR_WS" ]] && { echo "$TASK_DIR_WS/planning"; exit 0; }
+    # At the workspace root or in a member's main checkout there is no task.
+    exit 1
+  fi
   if [[ -n "$explicit_slug" ]]; then
     slug="$(_normalize_slug "$explicit_slug")"
   elif [[ -n "$EXPLICIT_ROOT" ]]; then
@@ -217,10 +446,19 @@ if [[ "$subcommand" == "push-plan" ]]; then
   if [[ -z "$remote_sha" ]]; then
     # ── No same-named remote branch: this branch has never been pushed. ───────
     remote_branch="absent"
-    main_branch="$(_resolve_main_branch)"
-    base="origin/${main_branch}"
-    if ! git rev-parse --verify --quiet "$base" >/dev/null 2>&1; then
-      base="$main_branch"
+    # In a workspace, origin is usually the developer's fork and the branch was
+    # started from upstream, so origin/<default> can be far behind the branch's
+    # real start point. Counting against it made a branch with no new commits
+    # look like it had every upstream commit the fork lacks still to push.
+    # Count against the same base-ref the branch was created from instead.
+    if [[ -n "$WS_ROOT" ]] && ws_base="$("$0" ${EXPLICIT_ROOT:+--root "$EXPLICIT_ROOT"} base-ref 2>/dev/null)"; then
+      base="$ws_base"
+    else
+      main_branch="$(_resolve_main_branch)"
+      base="origin/${main_branch}"
+      if ! git rev-parse --verify --quiet "$base" >/dev/null 2>&1; then
+        base="$main_branch"
+      fi
     fi
 
     if git rev-parse --verify --quiet "$base" >/dev/null 2>&1; then
@@ -354,7 +592,7 @@ if [[ "$subcommand" == "tracker.field" ]]; then
   if [[ "$path" == "repo" ]]; then
     raw_value=$(jq -r ".tracker.repo" "$CONFIG")
     if [[ "$raw_value" == "null" || -z "$raw_value" ]]; then
-      (cd "$HOST_ROOT" && gh repo view --json nameWithOwner -q .nameWithOwner)
+      (cd "${HOST_ROOT:-$WS_ROOT}" && gh repo view --json nameWithOwner -q .nameWithOwner)
     else
       echo "$raw_value"
     fi
@@ -391,6 +629,8 @@ fi
 # current-issue
 # ──────────────────────────────────────────────────────────────────────────────
 if [[ "$subcommand" == "current-issue" ]]; then
+  # Workspace tasks run without a tracker.
+  [[ -n "$TASK_DIR_WS" ]] && exit 1
   # 1. Check task.json (worktree-local task file)
   task_json_path="$(git rev-parse --git-path task.json 2>/dev/null)" || true
   if [[ -n "$task_json_path" && -f "$task_json_path" ]]; then
@@ -444,5 +684,5 @@ fi
 # Unknown subcommand
 # ──────────────────────────────────────────────────────────────────────────────
 echo "ERROR: unknown subcommand '$subcommand'" >&2
-echo "Usage: facto-helper.sh [--root <path>] tracker.exists | tracker.field <path> | current-issue | task-slug | task-dir | push-plan | pr-initial-state" >&2
+echo "Usage: facto-helper.sh [--root <path>] tracker.exists | tracker.field <path> | current-issue | task-slug | task-dir | push-plan | base-ref | pr-target | pr-initial-state | workspace-root | task-root | task-repos | task-docs-committed" >&2
 exit 1

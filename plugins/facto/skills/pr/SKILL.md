@@ -8,7 +8,7 @@ color: blue
 
 > **Model:** when run as a subagent, prefer `model: sonnet`.
 
-Create or update a GitHub pull request with a thorough summary, requirements context, and verification steps. If a PR already exists for the current branch, it will be updated in place rather than creating a duplicate.
+Create or update a GitHub pull request with a thorough summary, requirements context, and verification steps. If a PR already exists for the current branch, it will be updated in place rather than creating a duplicate. A task can span several repos; the skill runs once per repo that has changes, so each such repo gets its own PR.
 
 ## Supporting Files
 
@@ -40,34 +40,40 @@ If a caller already supplied the base ref, the reason for the change, a one-line
 
 ## Phase 1: Gather Context
 
-Gather all branch state in **one** command — each separate call re-bills the full cached context, so batch them:
+Gather all branch state for every repo in the task in **one** command — each separate call re-bills the full cached context, so batch them. `facto-helper.sh task-repos` prints the absolute path of each repo in the task, one per line; in a single-repo project it prints one entry, the current repo, so the loop runs once:
 ```bash
-git branch --show-current; echo '---LOG---'; git log main..HEAD --oneline; echo '---STAT---'; \
-git diff main...HEAD --stat; echo '---STATUS---'; git status --porcelain; echo '---PUSH---'; \
-facto-helper.sh push-plan
+facto-helper.sh task-repos | while read -r repo; do
+  echo "---REPO $repo---"
+  (cd "$repo" || exit; BASE="$(facto-helper.sh base-ref)" || { echo "base=ERROR"; exit; }; echo "base=$BASE"; \
+    git branch --show-current; echo '---LOG---'; git log "$BASE"..HEAD --oneline; echo '---STAT---'; \
+    git diff "$BASE"...HEAD --stat; echo '---STATUS---'; git status --porcelain; echo '---PUSH---'; \
+    facto-helper.sh push-plan)
+done
 ```
-This returns the branch name, the commits going into the PR, the changed files, the working-tree state, and the push plan. The `action=` line of the push plan is the signal for whether anything needs pushing: `nothing-to-push` means the remote already has this branch's work, and any other value (`first-push`, `push`, `force-with-lease`) means there is something to push.
+If a repo prints `base=ERROR`, it has no `origin` or `upstream` remote ref to compare against: ask the developer for that repo's base ref, and use it wherever this skill runs `facto-helper.sh base-ref` for that repo. For each repo this returns the base ref, the branch name, the commits going into the PR, the changed files, the working-tree state, and the push plan. The `action=` line of the push plan is the signal for whether anything needs pushing: `nothing-to-push` means the remote already has this branch's work, and any other value (`first-push`, `push`, `force-with-lease`) means there is something to push. Phases 2 to 7 use each repo's own base ref and run once per repo that remains after the checks below.
 
-If the working tree is not clean (staged or unstaged changes exist), run `/facto:commit-or-amend` via the Skill tool with the base ref (`main`) and any relevant context, then continue — do not stop. This preserves its full fixup/attribution behavior.
+If any repo's working tree is not clean (staged or unstaged changes exist), run `/facto:commit-or-amend` via the Skill tool once with any relevant context, then continue — do not stop. It commits in every repo that has changes and works out each repo's base ref itself. This preserves its full fixup/attribution behavior.
 
-If `action=nothing-to-push` **and** the working tree was clean, there are no new changes to reflect — report "Nothing new to put in a PR" and stop. Both conditions are required: a dirty tree means `/facto:commit-or-amend` runs first and creates commits, which changes the answer, so the push plan read before that commit no longer applies.
+Drop a repo from the rest of the run when it has no commits ahead of its base and a clean working tree. If `action=nothing-to-push` **and** the working tree was clean for every remaining repo, there are no new changes to reflect — report "Nothing new to put in a PR" and stop. Both conditions are required: a dirty tree means `/facto:commit-or-amend` runs first and creates commits, which changes the answer, so the push plan read before that commit no longer applies.
 
 ---
 
 ## Phase 2: Determine the Branch
 
-- If you are already on a non-main branch (e.g. `feat/foo`, `fix/bar`), use it as the PR branch — no need to ask.
+Run this phase for each repo.
+
+- If you are already on a non-main branch (e.g. `feat/foo`, `fix/bar`), use it as the PR branch — no need to ask. In a workspace task every repo is already on its task branch, because `task-add-repo.sh` created it.
 - If you are on `main` (or `master`), **never ask the developer for a branch name**. Either exit early or derive a name and create the branch yourself.
 
   1. Check whether there is anything to PR (one command):
      ```bash
-     echo "ahead=$(git rev-list main..HEAD --count)"; git status --porcelain
+     echo "ahead=$(git rev-list "$(facto-helper.sh base-ref)"..HEAD --count)"; git status --porcelain
      ```
-     If `ahead` is `0` AND `git status --porcelain` is empty, there is nothing to PR — exit with: `Nothing to PR — working tree clean and no commits ahead of main. Make changes first.`
+     If `ahead` is `0` AND `git status --porcelain` is empty, there is nothing to PR — exit with: `Nothing to PR — working tree clean and no commits ahead of its base. Make changes first.`
 
   2. Otherwise, **derive a branch name** from the commits / working tree:
-     - **Prefix** — use the conventional-commit type of the first commit ahead of main (`feat/`, `fix/`, `chore/`, `docs/`, `refactor/`, `test/`, etc.). If the first commit subject is not in conventional-commit form, default to `chore/`.
-     - **Slug** — derive a short kebab-case description (3–5 words) from common keywords across the commit subjects ahead of main. If no commits exist yet, slugify from the staged/unstaged file paths or a short summary of the working-tree diff.
+     - **Prefix** — use the conventional-commit type of the first commit ahead of the base (`feat/`, `fix/`, `chore/`, `docs/`, `refactor/`, `test/`, etc.). If the first commit subject is not in conventional-commit form, default to `chore/`.
+     - **Slug** — derive a short kebab-case description (3–5 words) from common keywords across the commit subjects ahead of the base. If no commits exist yet, slugify from the staged/unstaged file paths or a short summary of the working-tree diff.
      - Example: commits `feat(auth): add X` + `feat(auth): tweak Y` → `feat/auth-add-x-and-tweak-y`.
 
   3. Create and switch to the branch, then continue:
@@ -97,6 +103,8 @@ Decide, **on your own judgment**, whether the changes in this PR could plausibly
 
 ### 4b. Resolve the screenshots directory
 
+Screenshots belong to the task, not to one repo, so this phase runs once. Run `facto-helper.sh task-docs-committed`: it prints `yes` when the task's docs are committed to the repo, and `no` when they are not (a workspace task, whose planning docs and screenshots must stay out of the upstream repos).
+
 ```bash
 SHOTS_DIR="$(facto-helper.sh task-dir)/screenshots"
 ```
@@ -104,10 +112,11 @@ If `facto-helper.sh task-dir` fails (not in a task worktree / on a feature branc
 
 ### 4c. Clean up stale screenshots (re-runs / iterations)
 
-If `$SHOTS_DIR` already contains screenshots from a previous run, the current change may no longer match them. Remove the stale ones before capturing fresh ones so the directory always reflects the current app:
+If `$SHOTS_DIR` already contains screenshots from a previous run, the current change may no longer match them. Remove the stale ones before capturing fresh ones so the directory always reflects the current app. When `task-docs-committed` printed `yes`:
 ```bash
 git rm -q "$SHOTS_DIR"/* 2>/dev/null || true
 ```
+When it printed `no`, the files are not tracked, so delete them with `rm -f "$SHOTS_DIR"/*` instead.
 
 ### 4d. Bring up the app and capture the after-state
 
@@ -122,7 +131,7 @@ Save each capture into `$SHOTS_DIR` with a descriptive, labeled filename, e.g. `
 ### 4e. Capture the before-state (best-effort)
 
 When the change **modifies an existing screen** (not a brand-new one) and the base version is cheaply runnable, capture the matching "before":
-- Create a throwaway worktree at the merge-base: `git worktree add <tmp> "$(git merge-base main HEAD)"`.
+- In the repo the change is in, create a throwaway worktree at the merge-base: `git worktree add <tmp> "$(git merge-base "$(facto-helper.sh base-ref)" HEAD)"`, with `<tmp>` from `mktemp -d` — never inside a workspace task directory, where any worktree counts as a task repo.
 - Run that version, capture the same surface(s) into `$SHOTS_DIR` as `*-before.png`.
 - Remove the worktree afterward: `git worktree remove <tmp> --force`.
 
@@ -130,7 +139,9 @@ For brand-new screens, capture after-only. If running the base version is imprac
 
 ### 4f. Commit the screenshots
 
-Still inside the capture subagent, commit the screenshots, invoking `/facto:commit-or-amend` via the Skill tool. Stage **only** `$SHOTS_DIR` — never `git add -A`. Use a commit message like `chore: add screenshots for <task-slug>`. This commit lands before the next phase pushes the branch.
+When `task-docs-committed` printed `no`, do not commit the screenshots — they would go into the upstream repo. Leave them in `$SHOTS_DIR` and return their local file paths and labels. Phase 6 lists the labels in the placeholder form of the Screenshots section, and Phase 7 gives the developer the local paths.
+
+Otherwise, still inside the capture subagent, commit the screenshots, invoking `/facto:commit-or-amend` via the Skill tool. Stage **only** `$SHOTS_DIR` — never `git add -A`. Use a commit message like `chore: add screenshots for <task-slug>`. This commit lands before the next phase pushes the branch.
 
 ### 4g. If capture is not possible
 
@@ -142,7 +153,17 @@ If the change is visual but no viable way to run the app and capture a screensho
 
 ## Phase 5: Push the Branch
 
-Ask for the push plan, then run the command it gives you:
+Do this for each repo. In a workspace task (`facto-helper.sh workspace-root` succeeds), first check that the repo has somewhere to push; in a single-repo project skip straight to the push plan below:
+```bash
+git -C <repo> remote get-url origin
+```
+
+If this fails, the repo has no `origin` remote, which in a workspace task means the developer has no fork of it yet. Take the upstream slug from the `repo=` line of `(cd <repo> && facto-helper.sh pr-target)`. Ask the developer, every time: "`<repo>` has no fork yet. Fork `<upstream slug>` to your account and push there?" Do not create a fork without an explicit yes.
+
+- **Yes:** run `gh repo fork <upstream slug> --clone=false --remote=false`, then `git -C <repo> remote add origin <fork url>` and `git -C <repo> fetch origin`.
+- **No:** skip this repo's push and PR, and report it as skipped in Phase 7.
+
+Then, in the repo, ask for the push plan and run the command it gives you:
 ```bash
 facto-helper.sh push-plan
 ```
@@ -165,7 +186,11 @@ The three possible commands, for recognition only — do not choose between them
 
 ## Phase 6: Create or Update the PR
 
-First, check if a PR already exists for the current branch:
+Do this for each repo that was not skipped in Phase 5.
+
+**Which repo the `gh` commands target.** Run `facto-helper.sh pr-target` in the repo. It prints `repo=` and `head=` lines. When `repo=` is non-empty (a workspace repo with an `upstream` remote), the PR belongs on that upstream repo, not the fork: every `gh pr` command in this phase passes `--repo <repo>`, and `gh pr create` also passes `--head <head>`. When `repo=` is empty, the `gh pr` commands take no `--repo` or `--head`. Where this phase shows a bare `gh pr …` command, add those flags when `repo=` is non-empty.
+
+First, check if a PR already exists for the current branch (when `repo=` is non-empty, look it up as `gh pr view <head> --repo <repo>`):
 ```bash
 gh pr view --json number,url,state 2>/dev/null
 ```
@@ -247,7 +272,7 @@ Build the body from the structure in [pr-body-template.md](pr-body-template.md) 
 
 Fill the `## Screenshots` section using the outcome of **Phase 4 (Capture Screenshots)**:
 
-- **Capture succeeded** → use the captured (pointer) form. Build the directory link from the repo and branch:
+- **Capture succeeded and committed** (`facto-helper.sh task-docs-committed` printed `yes`) → use the captured (pointer) form. Build the directory link from the repo and branch:
   ```bash
   REPO_SLUG="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
   BRANCH="$(git branch --show-current)"
@@ -255,14 +280,19 @@ Fill the `## Screenshots` section using the outcome of **Phase 4 (Capture Screen
   # Directory link: https://github.com/$REPO_SLUG/tree/$BRANCH/$REL
   ```
   List one bullet per committed screenshot file, labeled by screen/state and before/after where applicable.
+- **Capture succeeded but not committed** (`task-docs-committed` printed `no`) → use the placeholder form: list each screenshot's label (screen/state, before/after), one bullet per file, and keep the unchecked `- [ ] Attach screenshots before merging` item. Never put the local file paths in the PR body: they mean nothing to reviewers and expose the developer's local directory layout.
 - **Capture failed (Phase 4g)** → use the placeholder form: keep the unchecked `- [ ] Attach screenshots before merging` item and fill in the specific reason recorded in Phase 4g.
 - **Non-visual change** (Phase 4 was skipped) → omit the `## Screenshots` section entirely.
+
+### Linking the PRs to each other
+
+After every repo's PR exists, if more than one PR was created or updated in this run, add or refresh a `## Related PRs` section in each of those PRs' bodies, listing the URLs of the other PRs. This is a targeted edit under the never-regenerate rule: fetch the body once, add the section (or replace only the contents of an existing `## Related PRs` section), place it before the closing `🤖 Generated` line, leave every other part of the body verbatim, and apply it with a single `gh pr edit <number> --body "..."`. When only one PR results, which includes every single-repo run, never add a `## Related PRs` section.
 
 ---
 
 ## Phase 7: Summary
 
-Report to the user:
+Report one block per repo, headed by the repo path. A repo skipped in Phase 5 (the developer declined to fork it) or dropped in Phase 1 (nothing to PR) gets one line saying why; it has no PR URL. For each other repo, report:
 - Whether the PR was **created** or **updated**
 - The PR URL
 - If **created**, whether it was created as a draft or as open
@@ -271,6 +301,8 @@ Report to the user:
 - If `/facto:commit-or-amend` was run in Phase 1, list what happened — one line per commit that was added or amended, e.g.:
   - `amended into "Add webhook retry"` — folded in error handling fix
   - `new commit "Fix lint errors"` — addressed eslint warnings
+
+After the per-repo blocks, if screenshots were captured but not committed (`task-docs-committed` printed `no`), list their local file paths so the developer can attach them to the PRs.
 
 ---
 

@@ -660,6 +660,240 @@ else
   fail "push-plan detached HEAD — expected non-zero exit, got $_PP_STATUS"
 fi
 
+# ══════════════════════════════════════════════════════════════════════════════
+# Multi-repo workspace mode
+#
+# A workspace is a plain directory (not a git repo) marked by
+# .facto/workspace.json, holding sibling repos; a task is a directory under
+# <ws>/.facto/worktrees/<slug>/ with one git worktree per member repo.
+# ══════════════════════════════════════════════════════════════════════════════
+_WS_RAW="$(mktemp -d)"
+_WS="$(cd -P "$_WS_RAW" && pwd -P)"
+trap 'rm -rf "$_TMP" "$_WS_RAW"' EXIT
+mkdir -p "$_WS/.facto"
+echo '{"clone_url": "https://example.com/{repo}.git"}' > "$_WS/.facto/workspace.json"
+echo '{"pr": {"initial_state": "draft"}}' > "$_WS/.facto/settings.json"
+for _r in alpha beta; do
+  git init --quiet --initial-branch=main "$_WS/$_r"
+  git -C "$_WS/$_r" config user.email "test@example.com"
+  git -C "$_WS/$_r" config user.name "test"
+  echo "init" > "$_WS/$_r/README.md"
+  git -C "$_WS/$_r" add README.md
+  git -C "$_WS/$_r" commit --quiet -m "init"
+done
+_TASK="$_WS/.facto/worktrees/UNKNOWN-demo"
+mkdir -p "$_TASK/planning" "$_WS/.facto/worktrees/UNKNOWN-empty"
+git -C "$_WS/alpha" worktree add --quiet -b feat/UNKNOWN-demo "$_TASK/alpha"
+git -C "$_WS/beta" worktree add --quiet -b feat/UNKNOWN-demo "$_TASK/beta"
+echo '{"slug": "UNKNOWN-demo"}' > "$_TASK/task.json"
+
+# Run the helper from an arbitrary directory (stdout only; _WSRC is the exit code).
+_ws_run() {
+  local dir="$1"; shift
+  _WSOUT="$(cd "$dir" && "$_SCRIPT_UNDER_TEST" "$@" 2>/dev/null)"
+  _WSRC=$?
+}
+
+_ws_expect() {  # <label> <dir> <expected stdout> <expected rc> <subcommand...>
+  local label="$1" dir="$2" want="$3" wantrc="$4"; shift 4
+  _ws_run "$dir" "$@"
+  if [[ "$_WSOUT" == "$want" && "$_WSRC" -eq "$wantrc" ]]; then
+    pass "$label"
+  else
+    fail "$label — expected '$want' rc $wantrc, got '$_WSOUT' rc $_WSRC"
+  fi
+}
+
+_ws_expect "workspace-root: from the ws root"            "$_WS"            "$_WS" 0 workspace-root
+_ws_expect "workspace-root: from the task dir"           "$_TASK"          "$_WS" 0 workspace-root
+_ws_expect "workspace-root: from a member worktree"      "$_TASK/alpha"    "$_WS" 0 workspace-root
+_ws_expect "workspace-root: from a member main checkout" "$_WS/beta"       "$_WS" 0 workspace-root
+_ws_expect "workspace-root: standalone repo exits 1"     "$_TMP"           ""     1 workspace-root
+_ws_expect "workspace-root: honours --root"              "/"               "$_WS" 0 --root "$_TASK/beta" workspace-root
+
+_ws_expect "task-root: from the task dir"       "$_TASK"       "$_TASK" 0 task-root
+_ws_expect "task-root: from a member worktree"  "$_TASK/beta"  "$_TASK" 0 task-root
+_ws_expect "task-root: at the ws root exits 1"  "$_WS"         ""       1 task-root
+_ws_expect "task-root: standalone is the toplevel" "$_TMP"     "$(cd -P "$_TMP" && pwd -P)" 0 task-root
+
+_WS_PAIR="$_TASK/alpha"$'\n'"$_TASK/beta"
+_ws_expect "task-repos: from the task dir (planning/ not listed)" "$_TASK"      "$_WS_PAIR" 0 task-repos
+_ws_expect "task-repos: from inside a member worktree"            "$_TASK/beta" "$_WS_PAIR" 0 task-repos
+_ws_expect "task-repos: empty task prints nothing"  "$_WS/.facto/worktrees/UNKNOWN-empty" "" 0 task-repos
+_ws_expect "task-repos: standalone prints its toplevel" "$_TMP" "$(cd -P "$_TMP" && pwd -P)" 0 task-repos
+_ws_expect "task-repos: member main checkout prints that repo" "$_WS/alpha" "$_WS/alpha" 0 task-repos
+_ws_expect "task-repos: workspace root (no task, no repo) exits 1" "$_WS" "" 1 task-repos
+
+# A single-repo worktree made inside a member repo before the workspace existed
+# is not in workspace mode: every subcommand answers as single-repo there.
+_LEG="$_WS/alpha/.facto/worktrees/legacy"
+git -C "$_WS/alpha" worktree add --quiet -b legacy "$_LEG"
+_ws_expect "legacy worktree: workspace-root exits 1"      "$_LEG" "" 1 workspace-root
+_ws_expect "legacy worktree: task-root is its toplevel"   "$_LEG" "$_LEG" 0 task-root
+_ws_expect "legacy worktree: task-repos is its toplevel"  "$_LEG" "$_LEG" 0 task-repos
+_ws_expect "legacy worktree: task-dir is inside the repo" "$_LEG" "$_LEG/facto-tasks/UNKNOWN-legacy" 0 task-dir
+_ws_expect "legacy worktree: task-docs-committed is yes"  "$_LEG" "yes" 0 task-docs-committed
+git -C "$_WS/alpha" worktree remove --force "$_LEG"
+git -C "$_WS/alpha" branch -q -D legacy
+
+# A member main checkout that is a linked worktree of a clone kept outside the
+# workspace is still a member.
+_WS_OUTSIDE="$(cd -P "$(mktemp -d)" && pwd -P)"
+_OC="$_WS_OUTSIDE/outside-clone"
+git init --quiet --initial-branch=main "$_OC"
+git -C "$_OC" -c user.email=t@e -c user.name=t commit --quiet --allow-empty -m init
+git -C "$_OC" worktree add --quiet -b ws-member "$_WS/linked-member"
+_ws_expect "linked-worktree member main checkout: still in the workspace" "$_WS/linked-member" "$_WS" 0 workspace-root
+git -C "$_OC" worktree remove --force "$_WS/linked-member"
+rm -rf "$_WS_OUTSIDE"
+
+# A repo whose name starts with a dot is still a task member.
+git init --quiet --initial-branch=main "$_WS/.dotrepo"
+git -C "$_WS/.dotrepo" -c user.email=t@e -c user.name=t commit --quiet --allow-empty -m init
+git -C "$_WS/.dotrepo" worktree add --quiet -b feat/UNKNOWN-demo "$_TASK/.github"
+_ws_expect "task-repos: lists a dot-named repo" "$_TASK" "$(printf '%s\n' "$_TASK/.github" "$_TASK/alpha" "$_TASK/beta" | sort)" 0 task-repos
+git -C "$_WS/.dotrepo" worktree remove --force "$_TASK/.github"
+rm -rf "$_WS/.dotrepo"
+
+_ws_expect "task-slug: workspace root exits 1" "$_WS" "" 1 task-slug
+
+_ws_expect "task-slug: from the task dir"              "$_TASK"       "UNKNOWN-demo" 0 task-slug
+_ws_expect "task-slug: from a member worktree"         "$_TASK/alpha" "UNKNOWN-demo" 0 task-slug
+mkdir -p "$_WS/.facto/worktrees/bare"
+_ws_expect "task-slug: normalizes a bare task dir name" "$_WS/.facto/worktrees/bare" "UNKNOWN-bare" 0 task-slug
+_ws_expect "task-dir: from the task dir"        "$_TASK"       "$_TASK/planning" 0 task-dir
+_ws_expect "task-dir: from a member worktree"   "$_TASK/alpha" "$_TASK/planning" 0 task-dir
+_ws_expect "task-dir: explicit slug at the ws root" "$_WS" "$_WS/.facto/worktrees/UNKNOWN-foo/planning" 0 task-dir foo
+_ws_expect "task-docs-committed: workspace task is no" "$_TASK" "no" 0 task-docs-committed
+_ws_expect "task-docs-committed: member main checkout is no" "$_WS/alpha" "no" 0 task-docs-committed
+_ws_expect "task-docs-committed: standalone is yes"    "$_TMP"  "yes" 0 task-docs-committed
+_ws_expect "current-issue: workspace task exits 1" "$_TASK/alpha" "" 1 current-issue
+_ws_expect "pr-initial-state: reads the ws settings from a member worktree" "$_TASK/alpha" "draft" 0 pr-initial-state
+
+# A Facto-style single-repo worktree lives at <repo>/.facto/worktrees/<slug> too;
+# with no workspace.json above it, it must stay in single-repo mode.
+git -C "$_TMP" worktree add --quiet -b feat/UNKNOWN-lookalike "$_TMP/.facto/worktrees/UNKNOWN-lookalike"
+_ws_expect "single-repo worktree under .facto/worktrees is not a workspace" \
+  "$_TMP/.facto/worktrees/UNKNOWN-lookalike" "" 1 workspace-root
+_ws_expect "single-repo worktree keeps its own task-slug" \
+  "$_TMP/.facto/worktrees/UNKNOWN-lookalike" "UNKNOWN-lookalike" 0 task-slug
+
+# ── base-ref ────────────────────────────────────────────────────────────────
+# Remote-tracking refs come from local bare repos plus `git fetch`; the remote
+# HEAD symref is removed where a case needs it unset.
+_mk_remote() {  # <bare dir> <default branch>
+  git init --quiet --bare --initial-branch="$2" "$1"
+  local seed; seed="$(mktemp -d -p "$_WS_RAW")"
+  git init --quiet --initial-branch="$2" "$seed"
+  git -C "$seed" config user.email "test@example.com"
+  git -C "$seed" config user.name "test"
+  echo x > "$seed/f"; git -C "$seed" add f; git -C "$seed" commit --quiet -m seed
+  git -C "$seed" push --quiet "$1" "$2"
+}
+_mk_member() {  # <dir> <remote name>=<bare dir>...
+  local d="$1"; shift
+  git init --quiet --initial-branch=main "$d"
+  git -C "$d" config user.email "test@example.com"
+  git -C "$d" config user.name "test"
+  echo i > "$d/README.md"; git -C "$d" add README.md; git -C "$d" commit --quiet -m init
+  local kv
+  for kv in "$@"; do
+    git -C "$d" remote add "${kv%%=*}" "${kv#*=}"
+    git -C "$d" fetch --quiet "${kv%%=*}"
+    git -C "$d" remote set-head "${kv%%=*}" -d >/dev/null 2>&1 || true
+  done
+}
+_RM_MAIN="$_WS_RAW/rm-main.git"; _RM_MASTER="$_WS_RAW/rm-master.git"
+_mk_remote "$_RM_MAIN" main
+_mk_remote "$_RM_MASTER" master
+
+_SA_RAW="$(mktemp -d)"
+trap 'rm -rf "$_TMP" "$_WS_RAW" "$_SA_RAW"' EXIT
+_BR_STANDALONE="$_SA_RAW/br-standalone"
+_mk_member "$_BR_STANDALONE" "origin=$_RM_MAIN"
+_ws_expect "base-ref: standalone repo uses origin/main (HEAD unset)" "$_BR_STANDALONE" "origin/main" 0 base-ref
+
+# With the symref set, it wins over the main/master fallbacks.
+git -C "$_BR_STANDALONE" remote set-head origin main >/dev/null
+_ws_expect "base-ref: standalone repo uses the origin/HEAD symref" "$_BR_STANDALONE" "origin/main" 0 base-ref
+
+_BR_BOTH="$_SA_RAW/br-both"
+_mk_member "$_BR_BOTH" "origin=$_RM_MAIN" "upstream=$_RM_MASTER"
+_ws_expect "base-ref: standalone repo with upstream still uses origin/main" "$_BR_BOTH" "origin/main" 0 base-ref
+
+_BR_NONE="$_SA_RAW/br-none"
+_mk_member "$_BR_NONE"
+_ws_expect "base-ref: no remotes exits 1" "$_BR_NONE" "" 1 base-ref
+
+_BR_ORPHAN="$_SA_RAW/br-orphan"
+_mk_member "$_BR_ORPHAN" "origin=$_RM_MAIN"
+git -C "$_BR_ORPHAN" update-ref -d refs/remotes/origin/main
+_ws_expect "base-ref: remote configured but no remote ref exits 1" "$_BR_ORPHAN" "" 1 base-ref
+
+# Workspace members.
+_mk_member "$_WS/up-only" "upstream=$_RM_MASTER"
+_ws_expect "base-ref: workspace member with only upstream (master)" "$_WS/up-only" "upstream/master" 0 base-ref
+_mk_member "$_WS/both" "origin=$_RM_MAIN" "upstream=$_RM_MASTER"
+_ws_expect "base-ref: workspace member with both remotes prefers upstream" "$_WS/both" "upstream/master" 0 base-ref
+_mk_member "$_WS/origin-only" "origin=$_RM_MAIN"
+_ws_expect "base-ref: workspace member with only origin uses origin" "$_WS/origin-only" "origin/main" 0 base-ref
+git -C "$_WS/both" worktree add --quiet -b feat/UNKNOWN-demo "$_TASK/both"
+_ws_expect "base-ref: workspace member worktree prefers upstream" "$_TASK/both" "upstream/master" 0 base-ref
+git -C "$_WS/both" remote set-head upstream master >/dev/null
+_ws_expect "base-ref: workspace member uses the upstream/HEAD symref" "$_WS/both" "upstream/master" 0 base-ref
+
+# ── pr-target ──────────────────────────────────────────────────────────────
+_PT="$_WS/pt-member"
+git init --quiet --initial-branch=feat/x "$_PT"
+_ws_expect "pr-target: workspace member with no upstream uses gh defaults" "$_PT" $'repo=\nhead=' 0 pr-target
+git -C "$_PT" remote add upstream https://github.com/org/pt.git
+_ws_expect "pr-target: upstream but no fork yet" "$_PT" $'repo=org/pt\nhead=' 0 pr-target
+git -C "$_PT" remote add origin git@github.com:dev/pt.git
+_ws_expect "pr-target: scp-style fork URL" "$_PT" $'repo=org/pt\nhead=dev:feat/x' 0 pr-target
+git -C "$_PT" remote set-url origin https://github.com/dev2/pt
+git -C "$_PT" remote set-url upstream ssh://git@github.com/org2/pt.git/
+_ws_expect "pr-target: https fork URL, ssh upstream URL" "$_PT" $'repo=org2/pt\nhead=dev2:feat/x' 0 pr-target
+_PT_SA="$_SA_RAW/pt-standalone"
+git init --quiet --initial-branch=feat/x "$_PT_SA"
+git -C "$_PT_SA" remote add upstream https://github.com/org/pt.git
+git -C "$_PT_SA" remote add origin https://github.com/dev/pt.git
+_ws_expect "pr-target: standalone repo uses gh defaults even with upstream" "$_PT_SA" $'repo=\nhead=' 0 pr-target
+
+# ── push-plan in a workspace counts against base-ref, not the fork ─────────
+# A workspace member usually has origin = the developer's fork, which lags
+# upstream, while the task branch starts from upstream. push-plan used to count
+# unpushed commits against origin/<default>, so a task branch with no new
+# commits looked like it had every upstream commit the fork lacks still to
+# push, and task-end offered to push it.
+_PF_SEED="$_WS_RAW/pf-seed"; _PF_UP="$_WS_RAW/pf-up.git"; _PF_FORK="$_WS_RAW/pf-fork.git"
+git init --quiet --initial-branch=main "$_PF_SEED"
+git -C "$_PF_SEED" config user.email "test@example.com"; git -C "$_PF_SEED" config user.name "test"
+git init --quiet --bare --initial-branch=main "$_PF_UP"
+git init --quiet --bare --initial-branch=main "$_PF_FORK"
+echo 1 > "$_PF_SEED/f"; git -C "$_PF_SEED" add f; git -C "$_PF_SEED" commit --quiet -m c1
+git -C "$_PF_SEED" push --quiet "$_PF_FORK" main
+echo 2 > "$_PF_SEED/f"; git -C "$_PF_SEED" commit --quiet -am c2
+echo 3 > "$_PF_SEED/f"; git -C "$_PF_SEED" commit --quiet -am c3
+git -C "$_PF_SEED" push --quiet "$_PF_UP" main
+git clone --quiet --origin upstream "$_PF_UP" "$_WS/pf-member"
+git -C "$_WS/pf-member" config user.email "test@example.com"; git -C "$_WS/pf-member" config user.name "test"
+git -C "$_WS/pf-member" remote add origin "$_PF_FORK"
+git -C "$_WS/pf-member" fetch --quiet origin
+git -C "$_WS/pf-member" worktree add --quiet --no-track -b feat/UNKNOWN-demo "$_TASK/pf-member" upstream/main
+_pf_out="$(cd "$_TASK/pf-member" && "$_SCRIPT_UNDER_TEST" push-plan 2>/dev/null)"
+if grep -qx 'action=nothing-to-push' <<<"$_pf_out" && grep -qx 'base=upstream/main' <<<"$_pf_out"; then
+  pass "push-plan: workspace branch with no new commits is nothing-to-push though the fork lags upstream"
+else
+  fail "push-plan: workspace branch with no new commits — got: $(tr '\n' ' ' <<<"$_pf_out")"
+fi
+echo 4 > "$_TASK/pf-member/f"; git -C "$_TASK/pf-member" commit --quiet -am c4
+_pf_out="$(cd "$_TASK/pf-member" && "$_SCRIPT_UNDER_TEST" push-plan 2>/dev/null)"
+if grep -qx 'action=first-push' <<<"$_pf_out" && grep -qx 'ahead=1' <<<"$_pf_out"; then
+  pass "push-plan: workspace branch with one new commit is a first-push of 1 commit"
+else
+  fail "push-plan: workspace branch with one new commit — got: $(tr '\n' ' ' <<<"$_pf_out")"
+fi
+
 # ── Tally ───────────────────────────────────────────────────────────────────
 echo ""
 if [[ "$_FAILS" -eq 0 ]]; then

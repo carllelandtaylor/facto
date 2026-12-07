@@ -112,6 +112,14 @@ Every skill's `description:` field declares its type. **Append** one of these as
 - `Reference skill (independent how-tos — use what you need, in any order).`
 - `Procedure + reference skill (run the phases in order once; reuse individual phases as reference when needed).`
 
+### 2.2 - Multi-repo workspace conventions
+
+A multi-repo workspace task is a directory containing one git worktree per repo (see README.md, "Multi-repo workspaces"). Three rules keep that support from spreading through the skills:
+
+1. **Skills loop over `facto-helper.sh task-repos`.** A skill does not carry separate single-repo and workspace instructions. In a single-repo task `task-repos` prints one path (the current repo), so the loop runs once and does what the skill always did. Single-repo behaviour is therefore exercised every time Facto is used.
+2. **Mode detection lives only in `facto-helper.sh`.** It looks for `.facto/workspace.json` above the current directory. Scripts and skills ask it (`workspace-root`, `task-root`, `task-repos`, `base-ref`, `pr-target`, `task-docs-committed`) and never look for `.facto/workspace.json` themselves. A linked worktree of a member repo outside any workspace task (a single-repo task made before the workspace existed) is not in workspace mode; the helper answers for it as single-repo.
+3. **Worktrees are real directories inside the task directory, never symlinks.** Claude Code refuses edits made through a symlink that leaves the session's working directory, and Grep and Glob do not follow it (tested 2026-12-07, Claude Code 2.1.339). Do not put worktrees elsewhere and link them in.
+
 ---
 
 ## 3 - Facto Improvement System
