@@ -268,7 +268,9 @@ else
 ## Facto workspace
 
 - Each directory under `.facto/worktrees/` is an isolated workspace task. Work only inside the task directory you were started in.
-- To add a repo to the current task, run `task-add-repo.sh <repo>` from the task directory. It clones the repo into the workspace if needed and creates the task's worktree of it.
+- To add a repo to the current task, run `task-add-repo.sh <repo>` from the task directory. It clones the repo into the workspace if needed and creates the task's worktree of it, on a new branch named after the task.
+- Decide each repo's base branch before adding it. `task-add-repo.sh <repo> --base <remote>/<branch>` starts the task branch from that branch and makes `/facto:pr` target it; `task-add-repo.sh <repo> --branch <name>` checks out an existing branch instead. If you later move a repo's branch onto a different base, run `task-add-repo.sh <repo> --base <ref>` again to record it.
+- All tasks share each repo's branches. Never create, rename or reuse a branch that another task may be using.
 - Never run `git clone` or `git worktree add` directly to bring a repo into a task.
 - Never push to a repo, or fork one, outside `/facto:pr`.
 - Planning docs live in the task directory's `planning/` and are deleted when the task ends.
