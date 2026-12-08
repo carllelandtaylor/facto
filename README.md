@@ -97,7 +97,7 @@ Because it's a symlink, edits in the repo go live everywhere immediately. Start 
 **3. Configure Facto in your project with `/facto:setup-facto`**
 
 Open Claude Code in the project you're building and run `/facto:setup-facto`. This will:
-1. add worktree management commands (`task-start`, `task-list`, `task-end`) to your shell profile
+1. add worktree management commands (`task-start`, `task-list`, `task-cd`, `task-end`) to your shell profile
 1. optionally wire up your issue tracker — GitHub Issues + a Project board, or Linear, and
 1. optionally help you set up custom worktree setup and teardown hooks to ensure each worktree has a fresh environment and doesn't collide with the others.
 
@@ -129,6 +129,7 @@ These are shell scripts that get added to your `PATH` during `/facto:setup-facto
     - `task-start --branch <branch-name>` — uses that branch name verbatim, and recovers the issue identifier from it. This is the normal way to start a Linear task: copy the branch name from the Linear issue and paste it.
     - `task-start <conversational description>` — creates the branch and worktree name based on your description.
 - `task-list` — lists all active task worktrees with their path and branch.
+- `task-cd` — shows the main checkout and every task worktree; move with Up/Down (or `k`/`j`), press Enter to `cd` there, `q` or Esc to cancel. `task-cd <name>` goes straight to the one task whose name contains `<name>`.
 - `task-end` — checks for uncommitted changes and resolves with you how to handle them, removes the worktree, and deletes the branch if its PR has merged.
 
 #### Choosing an issue tracker
@@ -220,6 +221,7 @@ The `task-*` commands behave as follows in a workspace:
 - `task-start <description>` or `task-start --branch <branch-name>` creates the task directory and its `task.json`, then runs the setup hook. Add `--repo <name>` (repeatable) to add repos right away. If you run it from inside a member repo, that repo is added automatically. A new repo is cloned into the workspace with only an `upstream` remote, and its worktree branches from `upstream/<default branch>` (or `origin/<default branch>` when there is no `upstream`). `--issue <KEY>` names the task after its issue, and `--issues <KEY> <KEY>...` after several. Upper-case keys typed at the start of the description count the same. `task-start --issues TRUNK-6915 BED-44 visit validation` creates `trunk-6915_bed-44_visit-validation` on branch `feat/trunk-6915_bed-44_visit-validation`. The keys are for naming only: workspace tasks have no tracker yet, so Facto does not read or update the issues. A task with no key is named `UNKNOWN-<description>`.
 - `task-add-repo.sh <repo-name>` adds a repo to the current task, cloning it first if needed, and runs the setup hook again. Run it from the task directory or any repo in it. Repos are normally added during the task, as planning shows which ones are involved, so agents call this script themselves (`/facto:setup-facto` tells them so in the workspace `CLAUDE.md`).
 - `task-list` lists every task in the workspace with its path, branch, and repos.
+- `task-cd` lists the workspace root and every task, and `cd`s to the one you pick.
 - `task-end` checks every repo in the task for uncommitted changes and for unpushed commits, and removes nothing until all of them are resolved. It offers to commit or discard uncommitted changes, but has no stash option. It then runs the teardown hook, removes every worktree, deletes each repo's branch if it has merged, and deletes the task directory. That includes `planning/`, so planning docs do not survive the task.
 
 `/facto:pr` opens one PR per repo that has changes, each linking the others.
