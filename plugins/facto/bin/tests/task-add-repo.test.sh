@@ -179,6 +179,74 @@ git clone --quiet --origin upstream "file://$_TMP/remotes/alpha.git" "$_WS/eps"
 _run "$_TASK" eps
 [[ "$_rc" -eq 0 && "$_out" != *"hook"* ]]; _check "no hook: skipped silently" $? "rc=$_rc out=$_out"
 
+# --- --base: new task branch from a chosen remote branch, base recorded ---
+_mkremote zeta main
+git -C "$_TMP/seed-zeta" branch 2.9.x
+echo older > "$_TMP/seed-zeta/OLD"; git -C "$_TMP/seed-zeta" add OLD; git -C "$_TMP/seed-zeta" commit --quiet -m old
+git -C "$_TMP/seed-zeta" push --quiet "$_TMP/remotes/zeta.git" main 2.9.x 2>/dev/null
+git -C "$_TMP/seed-zeta" checkout --quiet -b pr-branch 2.9.x
+echo pr > "$_TMP/seed-zeta/PR"; git -C "$_TMP/seed-zeta" add PR; git -C "$_TMP/seed-zeta" commit --quiet -m pr
+git -C "$_TMP/seed-zeta" push --quiet "$_TMP/remotes/zeta.git" pr-branch 2>/dev/null
+_run "$_TASK" zeta --base 2.9.x
+_check "--base: exits 0" "$_rc" "rc=$_rc out=$_out"
+[[ "$(git -C "$_TASK/zeta" rev-parse --abbrev-ref HEAD)" == "$_BRANCH" ]]; _check "--base: worktree on the task branch" $?
+[[ "$(git -C "$_TASK/zeta" rev-parse HEAD)" == "$(git -C "$_WS/zeta" rev-parse upstream/2.9.x)" ]]; _check "--base: bare name resolves on upstream" $?
+[[ "$(git -C "$_WS/zeta" config --get "branch.$_BRANCH.facto-base")" == "upstream/2.9.x" ]]; _check "--base: base recorded" $?
+[[ "$(tail -n1 <<<"$_out")" == "$_TASK/zeta" ]]; _check "--base: still prints the worktree path last" $? "out=$_out"
+
+# --base on a repo already in the task only records the base
+_run "$_TASK" zeta --base upstream/main
+_check "--base again: exits 0" "$_rc" "rc=$_rc out=$_out"
+[[ "$(git -C "$_WS/zeta" config --get "branch.$_BRANCH.facto-base")" == "upstream/main" ]]; _check "--base again: base re-recorded" $?
+[[ "$(git -C "$_TASK/zeta" rev-parse HEAD)" == "$(git -C "$_WS/zeta" rev-parse upstream/2.9.x)" ]]; _check "--base again: branch not moved" $?
+_run "$_TASK" zeta --base nope
+[[ "$_rc" -ne 0 && "$_out" == *"not a remote-tracking branch"* ]]; _check "--base again with unknown ref: errors" $? "rc=$_rc out=$_out"
+_run "$_TASK" zeta --branch pr-branch
+[[ "$_rc" -ne 0 ]]; _check "--branch on a repo already in the task: errors" $? "rc=$_rc out=$_out"
+
+# --base with an unknown ref errors and creates no worktree
+_T4="$_WS/.facto/worktrees/UNKNOWN-t4"; mkdir -p "$_T4"
+printf '{"slug":"UNKNOWN-t4","branch":"feat/UNKNOWN-t4","index":5}\n' > "$_T4/task.json"
+_run "$_T4" zeta --base no-such-branch
+[[ "$_rc" -ne 0 && "$_out" == *"no-such-branch"* ]]; _check "--base unknown: errors naming it" $? "rc=$_rc out=$_out"
+[[ ! -e "$_T4/zeta" ]]; _check "--base unknown: no worktree" $?
+
+# --branch: an existing remote branch becomes a local tracking branch
+_run "$_T4" zeta --branch pr-branch
+_check "--branch remote: exits 0" "$_rc" "rc=$_rc out=$_out"
+[[ "$(git -C "$_T4/zeta" rev-parse --abbrev-ref HEAD)" == "pr-branch" ]]; _check "--branch remote: on that branch" $?
+[[ "$(git -C "$_T4/zeta" rev-parse --abbrev-ref '@{upstream}')" == "upstream/pr-branch" ]]; _check "--branch remote: tracks it" $?
+[[ -z "$(git -C "$_WS/zeta" config --get branch.pr-branch.facto-base || true)" ]]; _check "--branch without --base: records nothing" $?
+
+# --branch refuses a branch checked out in another task
+_T5="$_WS/.facto/worktrees/UNKNOWN-t5"; mkdir -p "$_T5"
+printf '{"slug":"UNKNOWN-t5","branch":"feat/UNKNOWN-t5","index":6}\n' > "$_T5/task.json"
+_run "$_T5" zeta --branch pr-branch
+[[ "$_rc" -ne 0 && "$_out" == *"already checked out at $_T4/zeta"* ]]; _check "--branch in use: errors naming the worktree" $? "rc=$_rc out=$_out"
+[[ ! -e "$_T5/zeta" ]]; _check "--branch in use: no worktree" $?
+
+# --branch: an existing local branch, with --base recording its base
+git -C "$_WS/zeta" branch local-only upstream/2.9.x
+_run "$_T5" zeta --branch local-only --base upstream/2.9.x
+_check "--branch local + --base: exits 0" "$_rc" "rc=$_rc out=$_out"
+[[ "$(git -C "$_T5/zeta" rev-parse --abbrev-ref HEAD)" == "local-only" ]]; _check "--branch local: on that branch" $?
+[[ "$(git -C "$_WS/zeta" config --get branch.local-only.facto-base)" == "upstream/2.9.x" ]]; _check "--branch + --base: base recorded" $?
+
+# --branch that exists nowhere errors
+_T6="$_WS/.facto/worktrees/UNKNOWN-t6"; mkdir -p "$_T6"
+printf '{"slug":"UNKNOWN-t6","branch":"feat/UNKNOWN-t6","index":7}\n' > "$_T6/task.json"
+_run "$_T6" zeta --branch ghost
+[[ "$_rc" -ne 0 && "$_out" == *"no branch 'ghost'"* ]]; _check "--branch missing: errors" $? "rc=$_rc out=$_out"
+[[ ! -e "$_T6/zeta" ]]; _check "--branch missing: no worktree" $?
+
+# option errors
+_run "$_T6" zeta --base
+[[ "$_rc" -ne 0 ]]; _check "--base without a value: errors" $?
+_run "$_T6" zeta --bogus x
+[[ "$_rc" -ne 0 ]]; _check "unknown option: errors" $?
+_run "$_T6" zeta --branch 'bad..name'
+[[ "$_rc" -ne 0 && "$_out" == *"invalid branch name"* ]]; _check "invalid --branch name: errors" $? "rc=$_rc out=$_out"
+
 echo ""
 echo "Results: $_PASSES passed, $_FAILS failed"
 [[ "$_FAILS" -eq 0 ]]

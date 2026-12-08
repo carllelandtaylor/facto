@@ -51,15 +51,20 @@ set -euo pipefail
 #   task-docs-committed        — print "no" anywhere in a workspace (its planning docs are never
 #                                committed), "yes" otherwise
 #   base-ref                   — print the ref the current repo's branch compares against, e.g.
-#                                origin/main or upstream/master: <remote>/<default branch>, where the
-#                                remote is "upstream" if it exists in a workspace and "origin"
+#                                origin/main or upstream/master: the base recorded for the branch in
+#                                git config branch.<branch>.facto-base (task-add-repo.sh --base writes
+#                                it) when that ref exists; otherwise <remote>/<default branch>, where
+#                                the remote is "upstream" if it exists in a workspace and "origin"
 #                                otherwise (always "origin" in single-repo mode). No network call;
 #                                exit 1 when no remote ref resolves
-#   pr-target                  — print where the current repo's PR lives, as two lines:
-#                                repo=<owner>/<name> and head=<fork owner>:<branch>. In a workspace,
-#                                for a repo with an "upstream" remote, repo= is the upstream slug and
-#                                head= names the fork branch (empty when there is no origin yet).
-#                                Otherwise both are empty: gh's defaults are right. No network call
+#   pr-target                  — print where the current repo's PR lives, as three lines:
+#                                repo=<owner>/<name>, head=<fork owner>:<branch> and base=<branch>.
+#                                In a workspace, for a repo with an "upstream" remote, repo= is the
+#                                upstream slug and head= names the fork branch (empty when there is
+#                                no origin yet). base= is the branch part of the recorded
+#                                branch.<branch>.facto-base, empty when none is recorded (the PR then
+#                                targets the default branch). Otherwise all three are empty: gh's
+#                                defaults are right. No network call
 #   pr-initial-state           — print "draft" or "open": the state facto:pr gives a newly created PR,
 #                                from .pr.initial_state in .facto/settings.json. Missing file, absent
 #                                key, malformed JSON, or an unknown value or non-object "pr" key
@@ -259,7 +264,24 @@ fi
 # current directory (a member main checkout or worktree in a workspace). Reads
 # local remote-tracking refs only; no network call.
 # ──────────────────────────────────────────────────────────────────────────────
+# The base recorded for the current branch by task-add-repo.sh --base, when it
+# still names an existing remote-tracking ref; empty otherwise.
+_recorded_base() {
+  local b fb
+  b="$(git -C "$START_DIR" branch --show-current 2>/dev/null)" || return 0
+  [[ -n "$b" ]] || return 0
+  fb="$(git -C "$START_DIR" config --get "branch.$b.facto-base" 2>/dev/null)" || return 0
+  if [[ -n "$fb" ]] && git -C "$START_DIR" rev-parse --verify --quiet "refs/remotes/$fb" >/dev/null 2>&1; then
+    printf '%s\n' "$fb"
+  fi
+}
+
 if [[ "$subcommand" == "base-ref" ]]; then
+  recorded="$(_recorded_base)"
+  if [[ -n "$recorded" ]]; then
+    printf '%s\n' "$recorded"
+    exit 0
+  fi
   remote="origin"
   if [[ -n "$WS_ROOT" ]] && git -C "$START_DIR" remote get-url upstream >/dev/null 2>&1; then
     remote="upstream"
@@ -294,16 +316,18 @@ _slug_from_url() { # <remote url> → <owner>/<name>, for https, ssh and scp-sty
 }
 
 if [[ "$subcommand" == "pr-target" ]]; then
-  repo="" head=""
+  repo="" head="" base=""
   if [[ -n "$WS_ROOT" ]] && up_url="$(git -C "$START_DIR" remote get-url upstream 2>/dev/null)"; then
     repo="$(_slug_from_url "$up_url")"
+    recorded="$(_recorded_base)"
+    [[ -n "$recorded" ]] && base="${recorded#*/}"
     if origin_url="$(git -C "$START_DIR" remote get-url origin 2>/dev/null)"; then
       branch="$(git -C "$START_DIR" branch --show-current)"
       fork="$(_slug_from_url "$origin_url")"
       head="${fork%%/*}:${branch}"
     fi
   fi
-  printf 'repo=%s\nhead=%s\n' "$repo" "$head"
+  printf 'repo=%s\nhead=%s\nbase=%s\n' "$repo" "$head" "$base"
   exit 0
 fi
 

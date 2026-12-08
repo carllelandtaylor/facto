@@ -188,7 +188,7 @@ The three possible commands, for recognition only — do not choose between them
 
 Do this for each repo that was not skipped in Phase 5.
 
-**Which repo the `gh` commands target.** Run `facto-helper.sh pr-target` in the repo. It prints `repo=` and `head=` lines. When `repo=` is non-empty (a workspace repo with an `upstream` remote), the PR belongs on that upstream repo, not the fork: every `gh pr` command in this phase passes `--repo <repo>`, and `gh pr create` also passes `--head <head>`. When `repo=` is empty, the `gh pr` commands take no `--repo` or `--head`. Where this phase shows a bare `gh pr …` command, add those flags when `repo=` is non-empty.
+**Which repo the `gh` commands target.** Run `facto-helper.sh pr-target` in the repo. It prints `repo=`, `head=` and `base=` lines. When `repo=` is non-empty (a workspace repo with an `upstream` remote), the PR belongs on that upstream repo, not the fork: every `gh pr` command in this phase passes `--repo <repo>`, and `gh pr create` also passes `--head <head>`, plus `--base <base>` when `base=` is non-empty (the branch's recorded base, such as a release branch; empty means the repo's default branch). When `repo=` is empty, the `gh pr` commands take no `--repo` or `--head`. Where this phase shows a bare `gh pr …` command, add those flags when `repo=` is non-empty.
 
 First, check if a PR already exists for the current branch (when `repo=` is non-empty, look it up as `gh pr view <head> --repo <repo>`):
 ```bash

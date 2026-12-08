@@ -842,22 +842,36 @@ _ws_expect "base-ref: workspace member worktree prefers upstream" "$_TASK/both" 
 git -C "$_WS/both" remote set-head upstream master >/dev/null
 _ws_expect "base-ref: workspace member uses the upstream/HEAD symref" "$_WS/both" "upstream/master" 0 base-ref
 
+# A base recorded by task-add-repo.sh --base wins, while its ref exists.
+git -C "$_WS/both" push --quiet "$_RM_MASTER" "upstream/master:refs/heads/2.9.x"
+git -C "$_WS/both" fetch --quiet upstream
+git -C "$_WS/both" config branch.feat/UNKNOWN-demo.facto-base upstream/2.9.x
+_ws_expect "base-ref: recorded base wins" "$_TASK/both" "upstream/2.9.x" 0 base-ref
+_ws_expect "base-ref: recorded base is per branch" "$_WS/both" "upstream/master" 0 base-ref
+git -C "$_WS/both" config branch.feat/UNKNOWN-demo.facto-base upstream/gone
+_ws_expect "base-ref: recorded base that no longer exists falls back" "$_TASK/both" "upstream/master" 0 base-ref
+git -C "$_WS/both" config branch.feat/UNKNOWN-demo.facto-base upstream/2.9.x
+
 # ── pr-target ──────────────────────────────────────────────────────────────
 _PT="$_WS/pt-member"
 git init --quiet --initial-branch=feat/x "$_PT"
-_ws_expect "pr-target: workspace member with no upstream uses gh defaults" "$_PT" $'repo=\nhead=' 0 pr-target
+_ws_expect "pr-target: workspace member with no upstream uses gh defaults" "$_PT" $'repo=\nhead=\nbase=' 0 pr-target
 git -C "$_PT" remote add upstream https://github.com/org/pt.git
-_ws_expect "pr-target: upstream but no fork yet" "$_PT" $'repo=org/pt\nhead=' 0 pr-target
+_ws_expect "pr-target: upstream but no fork yet" "$_PT" $'repo=org/pt\nhead=\nbase=' 0 pr-target
 git -C "$_PT" remote add origin git@github.com:dev/pt.git
-_ws_expect "pr-target: scp-style fork URL" "$_PT" $'repo=org/pt\nhead=dev:feat/x' 0 pr-target
+_ws_expect "pr-target: scp-style fork URL" "$_PT" $'repo=org/pt\nhead=dev:feat/x\nbase=' 0 pr-target
 git -C "$_PT" remote set-url origin https://github.com/dev2/pt
 git -C "$_PT" remote set-url upstream ssh://git@github.com/org2/pt.git/
-_ws_expect "pr-target: https fork URL, ssh upstream URL" "$_PT" $'repo=org2/pt\nhead=dev2:feat/x' 0 pr-target
+_ws_expect "pr-target: https fork URL, ssh upstream URL" "$_PT" $'repo=org2/pt\nhead=dev2:feat/x\nbase=' 0 pr-target
+git -C "$_PT" config branch.feat/x.facto-base upstream/2.9.x
+git -C "$_PT" -c user.name=t -c user.email=t@example.com commit --quiet --allow-empty -m seed
+git -C "$_PT" update-ref refs/remotes/upstream/2.9.x HEAD
+_ws_expect "pr-target: recorded base gives base=" "$_PT" $'repo=org2/pt\nhead=dev2:feat/x\nbase=2.9.x' 0 pr-target
 _PT_SA="$_SA_RAW/pt-standalone"
 git init --quiet --initial-branch=feat/x "$_PT_SA"
 git -C "$_PT_SA" remote add upstream https://github.com/org/pt.git
 git -C "$_PT_SA" remote add origin https://github.com/dev/pt.git
-_ws_expect "pr-target: standalone repo uses gh defaults even with upstream" "$_PT_SA" $'repo=\nhead=' 0 pr-target
+_ws_expect "pr-target: standalone repo uses gh defaults even with upstream" "$_PT_SA" $'repo=\nhead=\nbase=' 0 pr-target
 
 # ── push-plan in a workspace counts against base-ref, not the fork ─────────
 # A workspace member usually has origin = the developer's fork, which lags
