@@ -37,14 +37,15 @@ Then ask in plain text, and wait for the answer. Always ask; never decide from t
 
 ## Phase 1: Resolve this facto checkout
 
-Derive the absolute path of the `facto` plugin from this skill's own location, and confirm its `bin/` is present:
+Use the `bin/` directory **through the install symlink** `~/.claude/skills/facto`, not the checkout it resolves to, and confirm it is present:
 
 ```bash
-FACTO_PLUGIN="$(cd "$(dirname "$(readlink -f ~/.claude/skills/facto/skills/setup-facto/SKILL.md)")"/../.. && pwd)"
-FACTO_BIN="$FACTO_PLUGIN/bin"
-test -x "$FACTO_BIN/task-start.sh" || { echo "ERROR: resolved '$FACTO_BIN' but task-start.sh isn't there — is the facto plugin symlinked from your Facto checkout?" >&2; exit 1; }
+FACTO_BIN="$HOME/.claude/skills/facto/bin"
+test -x "$FACTO_BIN/task-start.sh" || { echo "ERROR: '$FACTO_BIN' has no task-start.sh — is ~/.claude/skills/facto symlinked to your Facto checkout's plugins/facto?" >&2; exit 1; }
 echo "Facto bin: $FACTO_BIN"
 ```
+
+Never resolve the symlink (no `readlink -f`, no `pwd -P`) when building `FACTO_BIN`. The scripts must be found through the same symlink as the skills, so that re-pointing it (as `fi-task-test.sh` does while Facto itself is being developed) switches the `task-*` scripts together with the skills. A PATH entry that names the checkout directly keeps running that checkout's scripts whatever the symlink points at.
 
 ## Phase 2: Put the worktree commands on PATH (machine-global, idempotent)
 

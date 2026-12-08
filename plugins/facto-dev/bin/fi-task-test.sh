@@ -30,6 +30,12 @@ set -euo pipefail
 # Facto-development-only: refuses to run in repos that merely consume Facto
 # (they have no tracked plugins/facto and plugins/facto-dev dirs).
 #
+# The worktree scripts (task-start.sh, facto-helper.sh, ...) switch with the
+# skills only when the shell finds them through the symlink, i.e. the PATH
+# entry is ~/.claude/skills/facto/bin (what /facto:setup-facto writes). A PATH
+# entry naming a checkout's plugins/facto/bin directly bypasses the symlink;
+# after re-pointing, this script warns when it finds one.
+#
 # This script is EXECUTED, not sourced — it changes nothing about the caller's
 # shell. It only manipulates the two ~/.claude/skills/* install symlinks; it
 # never touches tracked files in any checkout.
@@ -48,7 +54,9 @@ Facto-development-only helper. Run with no arguments:
         ~/.claude/skills/facto-dev  -> <worktree>/plugins/facto-dev
 
     so Facto's global install resolves to this worktree's in-progress
-    skills/bin. This is done only if the main checkout is on the default
+    skills/bin. The scripts in bin/ switch too when your PATH reaches them
+    through ~/.claude/skills/facto/bin; if it names a checkout directly, a
+    warning says so. This is done only if the main checkout is on the default
     branch, up to date with origin, and has no uncommitted changes.
 
   • From the main checkout it reverts both install symlinks back to the main
@@ -106,6 +114,25 @@ repoint() {
   done
 }
 
+# --- Warn when the shell's PATH finds the worktree scripts without the symlink ---
+# Then re-pointing switched the skills but not task-start.sh, task-list.sh,
+# task-end.sh or facto-helper.sh. Never fails: the symlinks were re-pointed.
+check_scripts_path() {
+  local found
+  found="$(command -v task-start.sh 2>/dev/null || true)"
+  [[ -n "$found" ]] || return 0
+  case "$found" in
+    "$SKILLS_DIR/facto/bin/"*) return 0 ;;
+  esac
+  echo "" >&2
+  echo "WARNING: the worktree scripts were NOT switched." >&2
+  echo "         Your PATH finds task-start.sh at $found," >&2
+  echo "         not through $SKILLS_DIR/facto, so task-start, task-list, task-end and" >&2
+  echo "         facto-helper.sh still run that copy. In your shell profile, change the Facto" >&2
+  echo "         PATH line to the following (or re-run /facto:setup-facto), then open a new terminal:" >&2
+  echo "           export PATH=\"\$HOME/.claude/skills/facto/bin:\$PATH\"" >&2
+}
+
 # --- Detect mode: main checkout (reset) vs worktree (link) ---
 GIT_DIR_ABS="$(git rev-parse --path-format=absolute --git-dir)"
 COMMON_DIR_ABS="$(git rev-parse --path-format=absolute --git-common-dir)"
@@ -115,6 +142,7 @@ if [[ "$GIT_DIR_ABS" == "$COMMON_DIR_ABS" ]]; then
   mkdir -p "$SKILLS_DIR"
   repoint "$MAIN_ROOT"
   echo "Reset: Facto's install now resolves to the main checkout at $MAIN_ROOT."
+  check_scripts_path
   exit 0
 fi
 
@@ -166,3 +194,4 @@ repoint "$WORKTREE_ROOT"
 
 echo "Facto's ~/.claude/skills/{facto,facto-dev} install now resolves to this worktree."
 echo "Run 'fi-task-test.sh' from the main checkout to revert."
+check_scripts_path

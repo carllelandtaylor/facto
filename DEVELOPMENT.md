@@ -193,6 +193,8 @@ The global install symlinks `~/.claude/skills/facto` and `~/.claude/skills/facto
 
 It only ever manipulates the `~/.claude/skills/*` install symlinks — it never modifies tracked files in any checkout.
 
+The worktree scripts (`task-start.sh`, `task-list.sh`, `task-end.sh`, `facto-helper.sh`) switch along with the skills only if your shell finds them through the symlink, that is, your PATH entry is `~/.claude/skills/facto/bin`. `/facto:setup-facto` writes that entry. An older profile line that names a checkout's `plugins/facto/bin` directly keeps running that checkout's scripts, and `fi-task-test.sh` prints a warning with the line to use instead.
+
 ```bash
 # optional alias
 alias fi-task-test='fi-task-test.sh'
