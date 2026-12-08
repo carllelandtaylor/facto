@@ -11,7 +11,7 @@ color: yellow
 
 Wire up the Facto mechanics so a user goes from "plugin installed" to "ready to work" with no hand-editing of dotfiles or config. Two scopes:
 
-- **Machine-global (once):** put the `task-start` / `task-list` / `task-end` worktree commands on the user's shell PATH (Phases 1–2).
+- **Machine-global (once):** put the `task-start` / `task-list` / `task-cd` / `task-end` worktree commands on the user's shell PATH (Phases 1–2).
 - **Per-project (per repo, optional):** wire the current repo to a GitHub Issues + Project tracker, set whether `/facto:pr` creates new PRs as drafts, and drop worktree hook stubs (Phases 3–4).
 - **Per-workspace (multi-repo, optional):** configure the current directory as a workspace of sibling repos (Phase W, in place of Phases 3–4).
 
@@ -64,14 +64,14 @@ echo "Profile: $PROFILE"
 
 Tell the user which file you picked. (If they keep their config elsewhere, let them name the file and use that instead.)
 
-Then write the block idempotently — if the Facto sentinel is already present, report it and update the PATH line only if `$FACTO_BIN` differs; otherwise append:
+Then write the block idempotently — if the Facto sentinel is already present, report it, update the PATH line only if `$FACTO_BIN` differs, and add any of the four `task-*` aliases below that the block is missing (an older block has no `task-cd`); otherwise append:
 
 ```bash
 if grep -qsF '# facto: worktree commands on PATH' "$PROFILE"; then
   echo "Facto PATH block already present in $PROFILE:"; grep -nF 'facto' "$PROFILE"
   # If the existing PATH points at a different bin, edit just that one line in place.
 else
-  printf '\n# facto: worktree commands on PATH\nexport PATH=%q:"$PATH"\nalias task-start='"'"'source task-start.sh'"'"'\nalias task-end='"'"'source task-end.sh'"'"'\nalias task-list='"'"'source task-list.sh'"'"'\n' "$FACTO_BIN" >> "$PROFILE"
+  printf '\n# facto: worktree commands on PATH\nexport PATH=%q:"$PATH"\nalias task-start='"'"'source task-start.sh'"'"'\nalias task-end='"'"'source task-end.sh'"'"'\nalias task-list='"'"'source task-list.sh'"'"'\nalias task-cd='"'"'source task-cd.sh'"'"'\n' "$FACTO_BIN" >> "$PROFILE"
   echo "Added Facto worktree commands to $PROFILE"
 fi
 ```
@@ -335,7 +335,7 @@ Tell the user to fill in the `case` branches.
 
 PATH/alias changes only take effect in new shells. Report to the user:
 
-- The profile file the PATH block went in, and that they should open a new terminal (or `source` it) for `task-start`/`task-list`/`task-end` to work.
+- The profile file the PATH block went in, and that they should open a new terminal (or `source` it) for `task-start`/`task-list`/`task-cd`/`task-end` to work.
 - Which tracker was configured, if any, and what was written to `.facto/settings.json`. Verify it parses with `facto-helper.sh tracker.field type`, which should print the configured type. Then check a tracker-specific field: `tracker.field repo` prints the repo slug on GitHub Issues; `tracker.field team` prints the team name on Linear. For Linear, also restate that the MCP server must be authenticated and that `/facto:observe` is unavailable.
 - If Phase 3c wrote the PR initial state, verify it with `facto-helper.sh pr-initial-state`, which should print `draft`.
 - Which worktree hook stubs were created, if any.
