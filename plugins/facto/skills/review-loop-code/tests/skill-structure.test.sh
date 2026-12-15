@@ -114,6 +114,30 @@ else
   fail "no-fix short-circuit missing ('If the terminal cycle fixes nothing')"
 fi
 
+# ── Case 10: the skill loops over the task's repos ─────────────────────────
+# One set of instructions serves single-repo and workspace tasks, so the skill
+# must name the helper that lists the repos.
+if grep -q "facto-helper.sh task-repos" "$_SKILL"; then
+  pass "skill references facto-helper.sh task-repos"
+else
+  fail "skill does not reference 'facto-helper.sh task-repos'"
+fi
+
+# ── Case 11: each repo's base comes from base-ref ──────────────────────────
+if grep -q "facto-helper.sh base-ref" "$_SKILL"; then
+  pass "skill references facto-helper.sh base-ref"
+else
+  fail "skill does not reference 'facto-helper.sh base-ref'"
+fi
+
+# ── Case 12: no hardcoded main base in a diff ──────────────────────────────
+# Negative assertion — a bare `git diff main` ignores the repo's real base.
+if grep -Eq "git diff main" "$_SKILL"; then
+  fail "bare 'git diff main' present; use the repo's base ref"
+else
+  pass "no bare 'git diff main'"
+fi
+
 # ── Tally ────────────────────────────────────────────────────────────────────
 echo ""
 if [[ "$_FAILS" -eq 0 ]]; then

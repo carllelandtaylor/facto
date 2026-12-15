@@ -112,6 +112,14 @@ Every skill's `description:` field declares its type. **Append** one of these as
 - `Reference skill (independent how-tos — use what you need, in any order).`
 - `Procedure + reference skill (run the phases in order once; reuse individual phases as reference when needed).`
 
+### 2.2 - Multi-repo workspace conventions
+
+A multi-repo workspace task is a directory containing one git worktree per repo (see README.md, "Multi-repo workspaces"). Three rules keep that support from spreading through the skills:
+
+1. **Skills loop over `facto-helper.sh task-repos`.** A skill does not carry separate single-repo and workspace instructions. In a single-repo task `task-repos` prints one path (the current repo), so the loop runs once and does what the skill always did. Single-repo behaviour is therefore exercised every time Facto is used.
+2. **Mode detection lives only in `facto-helper.sh`.** It looks for `.facto/workspace.json` above the current directory. Scripts and skills ask it (`workspace-root`, `task-root`, `task-repos`, `base-ref`, `pr-target`, `task-docs-committed`) and never look for `.facto/workspace.json` themselves. A linked worktree of a member repo outside any workspace task (a single-repo task made before the workspace existed) is not in workspace mode; the helper answers for it as single-repo.
+3. **Worktrees are real directories inside the task directory, never symlinks.** Claude Code refuses edits made through a symlink that leaves the session's working directory, and Grep and Glob do not follow it (tested 2026-12-07, Claude Code 2.1.339). Do not put worktrees elsewhere and link them in.
+
 ---
 
 ## 3 - Facto Improvement System
@@ -185,6 +193,8 @@ The global install symlinks `~/.claude/skills/facto` and `~/.claude/skills/facto
 
 It only ever manipulates the `~/.claude/skills/*` install symlinks — it never modifies tracked files in any checkout.
 
+The worktree scripts (`task-start.sh`, `task-list.sh`, `task-end.sh`, `facto-helper.sh`) switch along with the skills only if your shell finds them through the symlink, that is, your PATH entry is `~/.claude/skills/facto/bin`. `/facto:setup-facto` writes that entry. An older profile line that names a checkout's `plugins/facto/bin` directly keeps running that checkout's scripts, and `fi-task-test.sh` prints a warning with the line to use instead.
+
 ```bash
 # optional alias
 alias fi-task-test='fi-task-test.sh'
@@ -208,6 +218,7 @@ no test framework:
 | `plugins/facto/bin/tests/facto-helper.test.sh` | `facto-helper.sh` slug normalization, `tasks_dir` resolution, issue-identifier extraction for both trackers, and the `push-plan` push decision (first-push / push / force-with-lease) against a real bare origin |
 | `plugins/facto/bin/tests/task-start.test.sh` | `task-start.sh` argument parsing — issue detection, branch-name derivation, the `UNKNOWN-` no-issue convention, `--branch`, and the Linear `--issue` form |
 | `plugins/facto/bin/tests/task-list.test.sh` | `task-list.sh` worktree-listing output (snapshot) |
+| `plugins/facto/bin/tests/task-cd.test.sh` | `task-cd.sh` picker: keys, cancel, `cd` by name, single-repo and workspace lists |
 | `plugins/facto-dev/bin/tests/fi-task-test.test.sh` | `fi-task-test.sh` install-symlink re-pointing (link / reset / preconditions / Facto guard) |
 | `plugins/facto/skills/ref-design-mock/tests/template-task-spec.test.sh` | design-mock task-spec template structure — per-flow bands, connector labels, project-agnostic tokens |
 | `plugins/facto/skills/review-loop-code/tests/skill-structure.test.sh` | review-loop-code severity gate — terminal-cycle rule, terminal-mode fix judgment, retained cycle cap |

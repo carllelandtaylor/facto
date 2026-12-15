@@ -255,7 +255,9 @@ If the developer gives feedback:
 
 Repeat until the developer explicitly accepts the document.
 
-Once accepted, commit the document to the repo (planning docs are always committed). Stage only this file — never `git add -A`:
+Once accepted, commit the document to the repo. Before committing, run `facto-helper.sh task-docs-committed`. If it prints `no`, skip the commit and tell the developer the document is in the task directory and will be deleted when the task ends. Otherwise:
+
+Stage only this file — never `git add -A`:
 
 ```bash
 git add "$TASK_DIR/architecture.md"
