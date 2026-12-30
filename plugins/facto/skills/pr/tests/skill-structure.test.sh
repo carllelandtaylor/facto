@@ -153,6 +153,58 @@ else
   fail "the update-path rule against changing draft/open state is missing"
 fi
 
+# ── Case 9: the base ref is never hardcoded to main ────────────────────────
+# Each repo's base comes from `facto-helper.sh base-ref`, so a workspace repo
+# whose default branch is not main, or whose base is upstream/<default>, works.
+if ! grep -qE 'main\.\.\.?HEAD|merge-base main' "$_SKILL"; then
+  pass "no hardcoded main..HEAD, main...HEAD or merge-base main remains"
+else
+  fail "a hardcoded main base ref remains: $(grep -nE 'main\.\.\.?HEAD|merge-base main' "$_SKILL" | head -1)"
+fi
+
+if grep -qF 'facto-helper.sh base-ref' "$_SKILL"; then
+  pass "the base ref comes from facto-helper.sh base-ref"
+else
+  fail "facto-helper.sh base-ref is not referenced"
+fi
+
+if _code_lines | grep -qF 'facto-helper.sh task-repos'; then
+  pass "Phase 1 loops over facto-helper.sh task-repos in a runnable command"
+else
+  fail "no runnable 'facto-helper.sh task-repos' call found in a bash block"
+fi
+
+# ── Case 10: workspace behaviour ───────────────────────────────────────────
+if grep -qF 'has no fork yet. Fork' "$_SKILL" && grep -qF 'Ask the developer, every time' "$_SKILL"; then
+  pass "the fork step asks the developer first"
+else
+  fail "the fork step does not say to ask the developer first"
+fi
+
+if grep -qF 'facto-helper.sh pr-target' "$_SKILL"; then
+  pass "the gh target repo comes from facto-helper.sh pr-target"
+else
+  fail "the skill does not use facto-helper.sh pr-target for the gh target repo"
+fi
+
+if grep -qF 'facto-helper.sh task-docs-committed' "$_SKILL"; then
+  pass "screenshots handling keys on facto-helper.sh task-docs-committed"
+else
+  fail "facto-helper.sh task-docs-committed is not referenced"
+fi
+
+if grep -qF 'This is a targeted edit under the never-regenerate rule' "$_SKILL"; then
+  pass "the Related PRs edit is described as a targeted edit"
+else
+  fail "the Related PRs edit is not described as a targeted edit"
+fi
+
+if grep -qF 'never add a `## Related PRs` section' "$_SKILL"; then
+  pass "a single PR never gets a Related PRs section"
+else
+  fail "the rule that a single PR gets no Related PRs section is missing"
+fi
+
 # ── Tally ───────────────────────────────────────────────────────────────────
 echo ""
 if [[ "$_FAILS" -eq 0 ]]; then

@@ -122,11 +122,13 @@ Set Phase 6 task to `completed`. **End of phase:** continue immediately to Phase
 
 Set the Phase 7 task to `in_progress`.
 
+**Not in a workspace.** If `facto-helper.sh workspace-root` succeeds, skip the upsert steps and go straight to the commit below. A workspace has no single repo for `docs/design/`, and evergreen updates written into a member repo would end up in its upstream PR. Tell the developer the evergreen design docs were not updated.
+
 **Visual surfaces only.** If the feature has no visual surface (e.g. it is backend-only or purely an API change with no UI), skip the upsert steps and go straight to the commit below.
 
 For **each surface the feature touches**, run the upsert mechanics in `/facto:ref-design-system` ("How to Upsert") against this task's view inventory: add, update, or remove/rename the view specs and update the index so they reflect exactly what this task changed. `/facto:ref-design-system` is the single source of truth for that routine — follow it there rather than restating the steps here.
 
-**Commit — per-task design files and evergreen updates together in one commit.** Stage only the specific paths touched — never `git add -A`:
+**Commit — per-task design files and evergreen updates together in one commit.** Before committing, run `facto-helper.sh task-docs-committed`. If it prints `no`, skip the commit and tell the developer the design files are in the task directory and will be deleted when the task ends. Otherwise stage only the specific paths touched — never `git add -A`:
 
 ```bash
 # Per-task design files (always staged)

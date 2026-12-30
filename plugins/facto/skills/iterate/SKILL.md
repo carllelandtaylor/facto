@@ -14,15 +14,17 @@ Apply feedback to an in-progress PR: make the code change, commit it cleanly, pu
 
 ## Phase 1: Confirm PR Context
 
-Run in parallel:
-- `git branch --show-current`
-- `gh pr view --json number,url,title,body,state 2>/dev/null`
-- `git status`
+Run `facto-helper.sh task-repos`. It prints the absolute path of each repo in the task, one per line; in a single-repo project it prints one entry, the current repo. In each repo it lists, run in parallel:
+- `git -C <repo> branch --show-current`
+- `(cd <repo> && facto-helper.sh pr-target)`
+- `git -C <repo> status`
 
-If no open PR exists for this branch, stop and tell the user:
+Then find each repo's PR. When `pr-target`'s `repo=` line is empty, run `(cd <repo> && gh pr view --json number,url,title,body,state 2>/dev/null)`. When it is non-empty, the PR lives on that upstream repo: run `gh pr view <head> --repo <repo> --json number,url,title,body,state 2>/dev/null` with the `head=` and `repo=` values. An empty `head=` with a non-empty `repo=` means the repo has no fork yet, so it has no PR.
+
+If no repo has an open PR, stop and tell the user:
 > "No open PR on this branch. Want me to create one? (/facto:pr)"
 
-Save the PR number, URL, title, and body — you'll need them in Phase 4.
+Save each open PR's number, URL, title, and body — you'll need them in Phase 4.
 
 ---
 
@@ -47,7 +49,7 @@ Spawn a subagent for each change. Each subagent should:
 
 ## Phase 4: Hand Off to /facto:pr
 
-Run `/facto:pr` via the Skill tool. Pass it the context of what changes were made and why, and the base ref. Do not prescribe whether to amend, fixup, or create a new commit — that's `/facto:commit-or-amend`'s job, and prescribing it overrides the decision.
+Run `/facto:pr` via the Skill tool. Pass it the context of what changes were made and why. It works out each repo's base ref itself. Do not prescribe whether to amend, fixup, or create a new commit — that's `/facto:commit-or-amend`'s job, and prescribing it overrides the decision.
 
 ---
 
@@ -56,5 +58,5 @@ Run `/facto:pr` via the Skill tool. Pass it the context of what changes were mad
 One short message:
 - What was changed (one line per change)
 - How it was committed (amended into X / new commit "Y")
-- Whether the PR was updated
-- The PR URL
+- Whether each PR was updated
+- Each PR's URL

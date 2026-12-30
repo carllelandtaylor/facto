@@ -13,14 +13,14 @@ Run an iterative review/fix/validate cycle on a stack of commits until the code 
 ## Input
 
 You need:
-- A stack of commits to review (the base ref and HEAD)
+- A stack of commits to review: for each repo printed by `facto-helper.sh task-repos`, its base ref and HEAD. A caller-supplied base ref wins; otherwise run `(cd <repo> && facto-helper.sh base-ref)`, and if that fails, ask the user for the base ref. In a single-repo project `task-repos` prints one entry, so this is the usual one stack.
 - The requirements or goals these changes are meant to achieve
 - Validation steps (commands to run, manual checks)
 - Project guidelines (from CLAUDE.md, etc.)
 - Optionally: product requirements and/or design docs for product-level review
 
 If any of these weren't provided, gather them:
-- Commits: `git log <base>..HEAD --oneline`
+- Commits: `git -C <repo> log <base>..HEAD --oneline`, for each repo
 - Guidelines: read `CLAUDE.md` files
 - Validation: check `package.json` scripts, `Makefile`, CI config
 
@@ -32,7 +32,7 @@ Repeat the following cycle while in-scope findings warrant it. Phase 2 decides w
 
 ### Phase 1: Review
 
-Launch a `model: "opus"` subagent to review the full diff (`git diff <base>..HEAD`). The subagent should read the diff and all changed files, then evaluate the changes against:
+Launch a `model: "opus"` subagent to review the full diff (`git -C <repo> diff <base>..HEAD`) of every repo that has commits, labelled by repo. The subagent should read each diff and all changed files, then evaluate the changes against:
 
 - **Correctness** — bugs, logic errors, off-by-one, null/undefined handling, race conditions
 - **Requirements** — does the code actually achieve what the requirements/goals specify?
@@ -49,7 +49,7 @@ The subagent must scope its feedback to the changes under review. It should cate
 - **Out-of-scope** — pre-existing problems, improvements to unchanged code, consistency issues in files that are not being modified. These should still be noted but will NOT be fixed.
 
 Each feedback item (in either list) should include:
-- **File and location** — where the issue is
+- **Repo, file and location** — where the issue is
 - **Issue** — what's wrong
 - **Suggestion** — how to fix it
 - **Severity** — critical / important / minor
@@ -80,7 +80,7 @@ Each subagent should:
 
 ### Phase 4: Commit Fixes into the Right Place
 
-After all fixes are applied, run `/facto:commit-or-amend` via the Skill tool, passing the base ref to fold changes into the appropriate existing commits (or create new commits for net-new work).
+After all fixes are applied, run `/facto:commit-or-amend` via the Skill tool, passing each repo's base ref (named per repo when the task has more than one), to fold changes into the appropriate existing commits (or create new commits for net-new work) in each repo that has changes.
 
 ### Phase 5: Re-validate
 
@@ -112,11 +112,11 @@ If Phase 2 selected outcome 2 (continuing cycle), go back to Phase 1 — unless 
 
 When the loop completes — on a clean cycle, an all-minor terminal cycle, or the cycle cap:
 
-1. If any fixes were made during the loop, check if a PR already exists for the current branch (`gh pr view --json number 2>/dev/null`). If one exists, run `/facto:pr` via the Skill tool to update the PR. If no PR exists, skip — don't create a new PR.
+1. If any fixes were made during the loop, check whether a PR already exists for each repo's branch. For each repo printed by `facto-helper.sh task-repos`, run `(cd <repo> && facto-helper.sh pr-target)`. When its `repo=` line is empty, run `(cd <repo> && gh pr view --json number 2>/dev/null)`; when it is non-empty, run `gh pr view <head> --repo <repo> --json number 2>/dev/null` with its `head=` and `repo=` values. An empty `head=` with a non-empty `repo=` means the repo has no fork yet, so it has no PR. If any repo has a PR, run `/facto:pr` via the Skill tool to update the PRs. If no PR exists, skip — don't create a new PR.
 2. Report:
    - How many cycles were run
    - A brief list of what was addressed in each cycle
    - Anything left unaddressed or committed without review, and why — minors skipped on a terminal cycle (Phase 2 outcome 3)
    - Whether the loop ended on a clean cycle (no in-scope findings), an all-minor terminal cycle, or the cycle cap
    - **Out-of-scope observations** — any issues the review noticed that are outside the scope of the current changes, so the developer can address them separately if they choose
-   - Whether an existing PR was updated (with URL) or no PR existed to update
+   - Whether existing PRs were updated (with URLs) or no PR existed to update

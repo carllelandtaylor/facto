@@ -59,7 +59,7 @@ If the requirements are clear and internally consistent, proceed to Phase 2 imme
 
 ## Phase 2: Analyze the Existing Codebase
 
-Before forming any opinions about how to build this, understand what already exists.
+Before forming any opinions about how to build this, understand what already exists. If `facto-helper.sh workspace-root` succeeds, this is a workspace task: do the analysis below in each repo that `facto-helper.sh task-repos` lists. At the workspace root, before `task-start` has made a task, `task-repos` lists nothing: analyze the member main checkouts at `<workspace>/<repo>` instead, and add repos to the task after `task-start`.
 
 1. **Find project guidelines and documentation.** Search for and read:
    - `CLAUDE.md` files (root and subdirectories)
@@ -134,6 +134,8 @@ Common decisions to surface (when relevant):
 
 Skip decisions that are obvious from the codebase patterns or the requirements.
 
+If the work needs a repo that is not in the task yet (only possible in a workspace task), add it with `task-add-repo.sh` as the workspace `CLAUDE.md` instructs, and analyze it as in Phase 2 before planning changes in it.
+
 ---
 
 ## Phase 4: Resolve Task Directory
@@ -168,6 +170,8 @@ For each step:
 ### Step N: [Short descriptive title]
 
 **Goal:** What is true after this step that wasn't before.
+
+**Repo(s):** <workspace tasks only: the repo, or repos when the step must change two repos together to keep the system working>
 
 **Changes:**
 - Specific files to create or modify
@@ -206,6 +210,7 @@ The commit message body must include context. Include a Verification section whe
 - **Foundation before surface.** Backend/data changes before the frontend that depends on them.
 - **Small, focused steps.** Each step should do one logical thing. If a step is getting large, break it into smaller ones.
 - **Use the project's real validation.** Reference actual test commands, lint commands, and build commands discovered in Phase 2 — not generic placeholders.
+- **In a workspace task, name the repo.** Every step has a `**Repo(s):**` line naming its repo, or repos when a step must change two repos together to keep the system working. Give validation commands per repo, and state the merge order of the per-repo PRs in the plan's Commits section. In a single-repo task, omit the `Repo(s):` line and the merge order.
 - **Include tests with the code they test.** Every step that adds or changes behavior must include tests for that behavior in the same step and commit — never as separate "add tests" steps. If the project has an existing test framework, use it. If it doesn't, skip tests in the plan but flag it to the user at the end of the planning process as something that should be set up. Tests should cover both the happy path and meaningful edge cases.
 
 ### Test Plan
@@ -242,7 +247,9 @@ If the developer gives feedback:
 
 Repeat until the developer explicitly accepts the plan.
 
-Once accepted, commit the plan to the repo (planning docs are always committed). Stage only this file — never `git add -A`:
+Once accepted, commit the plan to the repo. Before committing, run `facto-helper.sh task-docs-committed`. If it prints `no`, skip the commit and tell the developer the plan is in the task directory and will be deleted when the task ends. Otherwise:
+
+Stage only this file — never `git add -A`:
 
 ```bash
 git add "$PLAN_PATH"

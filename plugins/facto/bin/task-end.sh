@@ -4,6 +4,17 @@
 #
 # Usage: source task-end.sh
 
+# --- Workspace mode ---
+# In a multi-repo workspace a task is a directory of worktrees, not one worktree;
+# that flow lives in its own file. This must come before the preflight below,
+# because a task directory is not a git repo. The helper is resolved next to this
+# script so the check and the flow always come from the same copy of Facto.
+# (A single-repo worktree made inside a member repo before the workspace existed
+# is not in workspace mode: workspace-root fails there, so it keeps the flow below.)
+if "$(dirname "${BASH_SOURCE[0]}")/facto-helper.sh" workspace-root >/dev/null 2>&1; then
+  source "$(dirname "${BASH_SOURCE[0]}")/workspace-task-end.sh" "$@"; return $?
+fi
+
 # --- Preflight checks (no side effects) ---
 
 if ! git rev-parse --is-inside-work-tree &>/dev/null; then

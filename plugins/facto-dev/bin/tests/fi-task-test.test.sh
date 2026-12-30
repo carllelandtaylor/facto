@@ -162,6 +162,36 @@ else
   fail "guard: non-Facto repo should be refused (rc=$rc)"
 fi
 
+# ── Case 6: scripts on PATH through the symlink — they switch, no warning ─────
+# Give both checkouts a bin/task-start.sh that says which checkout it is.
+for d in "$REPO" "$WT"; do
+  mkdir -p "$d/plugins/facto/bin"
+  printf '#!/bin/sh\necho %s\n' "$([[ "$d" == "$WT" ]] && echo worktree || echo main)" > "$d/plugins/facto/bin/task-start.sh"
+  chmod +x "$d/plugins/facto/bin/task-start.sh"
+done
+git -C "$REPO" add -A && git -C "$REPO" commit --quiet -m "bin" && git -C "$REPO" push --quiet origin main
+_BASE_PATH="/usr/bin:/bin"
+out="$( cd "$WT" && HOME="$FAKE_HOME" PATH="$SANDBOX_SKILLS/facto/bin:$_BASE_PATH" "$_SCRIPT" 2>&1 )"; rc=$?
+if [[ $rc -eq 0 && "$out" != *WARNING* && "$(PATH="$SANDBOX_SKILLS/facto/bin:$_BASE_PATH" task-start.sh)" == "worktree" ]]; then
+  pass "scripts via symlink: link switches task-start.sh too, no warning"
+else
+  fail "scripts via symlink: expected rc 0, no warning, worktree task-start.sh (rc=$rc out=$out)"
+fi
+
+# ── Case 7: PATH names a checkout's bin directly — warn, still link ─────────
+out="$( cd "$WT" && HOME="$FAKE_HOME" PATH="$REPO/plugins/facto/bin:$_BASE_PATH" "$_SCRIPT" 2>&1 )"; rc=$?
+if [[ $rc -eq 0 && "$out" == *"WARNING: the worktree scripts were NOT switched"* && "$out" == *"$REPO/plugins/facto/bin/task-start.sh"* ]] && install_links_point_at "$WT"; then
+  pass "scripts bypass symlink: link still happens and warns"
+else
+  fail "scripts bypass symlink: expected rc 0, links at worktree, and a warning (rc=$rc out=$out)"
+fi
+out="$( cd "$REPO" && HOME="$FAKE_HOME" PATH="$REPO/plugins/facto/bin:$_BASE_PATH" "$_SCRIPT" 2>&1 )"; rc=$?
+if [[ $rc -eq 0 && "$out" == *"WARNING"* ]] && install_links_point_at "$REPO"; then
+  pass "scripts bypass symlink: reset also warns"
+else
+  fail "scripts bypass symlink: reset should warn (rc=$rc out=$out)"
+fi
+
 # ── Tally ────────────────────────────────────────────────────────────────────
 echo ""
 if [[ "$_FAILS" -eq 0 ]]; then
